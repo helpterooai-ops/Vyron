@@ -20,7 +20,20 @@ object VyronEventBus {
     var whisperModeEnabled: Boolean = true
 
     @Volatile
-    var pendingSensitiveCommand: String? = null
+    var isExecutingCommand: Boolean = false
+
+    @Volatile
+    var pendingSensitiveTarget: String? = null
+
+    @Volatile
+    var onExecutionStateChanged: ((Boolean) -> Unit)? = null
+
+    fun setExecuting(executing: Boolean) {
+        isExecutingCommand = executing
+        mainHandler.post {
+            onExecutionStateChanged?.invoke(executing)
+        }
+    }
 
     fun emit(type: String, message: String, running: Boolean = isOverlayRunning) {
         mainHandler.post {
