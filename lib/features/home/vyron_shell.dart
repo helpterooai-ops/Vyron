@@ -30,7 +30,7 @@ class _VyronShellState extends ConsumerState<VyronShell> {
   Offset _orbOffset = const Offset(14, 270);
 
   final _commandController = TextEditingController();
-  StreamSubscription>? _eventsSub;
+  StreamSubscription<VyronEvent>? _eventsSub;
   String _liveStatus = 'ڤايرون في وضع السكون.. اضغط زر الطاقة للتفعيل';
 
   @override
@@ -52,14 +52,12 @@ class _VyronShellState extends ConsumerState<VyronShell> {
 
     _eventsSub = VyronBridge.events.listen((event) {
       if (!mounted) return;
-      final type = event['type']?.toString();
-      final msg = event['message']?.toString();
       setState(() {
-        if (type == 'service_state') {
-          _agentActive = event['running'] == true;
+        if (event.type == 'service_state') {
+          _agentActive = event.running;
         }
-        if (msg != null && msg.isNotEmpty) {
-          _liveStatus = msg;
+        if (event.message.isNotEmpty) {
+          _liveStatus = event.message;
         }
       });
     });
@@ -91,7 +89,8 @@ class _VyronShellState extends ConsumerState<VyronShell> {
       } else {
         setState(() {
           _agentActive = true;
-          _liveStatus = 'ڤايرون نشط.. اسحب الزر العائم لأي مكان أو المسه لفتح الشريط';
+          _liveStatus =
+              'ڤايرون نشط.. اسحب الزر العائم لأي مكان أو المسه لفتح الشريط';
         });
       }
     } else {
@@ -178,7 +177,6 @@ class _VyronShellState extends ConsumerState<VyronShell> {
             ),
 
             // معاينة الزر العائم والشريط العلوي داخل التطبيق في وضع الويب فقط
-            // (على أندرويد الفعلي يعملان على مستوى النظام بالكامل عبر VyronOverlayService)
             if (kIsWeb && _topBarOpen)
               Positioned.fill(
                 child: GestureDetector(

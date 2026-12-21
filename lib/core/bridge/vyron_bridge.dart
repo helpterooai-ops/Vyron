@@ -16,20 +16,44 @@ class VyronPermissions {
   bool get allGranted => accessibility && overlay && microphone;
 }
 
+class VyronEvent {
+  final String type;
+  final String message;
+  final bool running;
+
+  const VyronEvent({
+    required this.type,
+    required this.message,
+    required this.running,
+  });
+
+  factory VyronEvent.fromRaw(dynamic raw) {
+    if (raw is Map) {
+      return VyronEvent(
+        type: raw['type']?.toString() ?? 'status',
+        message: raw['message']?.toString() ?? '',
+        running: raw['running'] == true,
+      );
+    }
+    return VyronEvent(
+      type: 'status',
+      message: raw?.toString() ?? '',
+      running: false,
+    );
+  }
+}
+
 class VyronBridge {
   static const MethodChannel _method = MethodChannel('com.vyron/agent');
   static const EventChannel _event = EventChannel('com.vyron/events');
 
-  static Stream>? _cachedStream;
+  static Stream<VyronEvent>? _cachedStream;
 
-  static Stream> get events {
+  static Stream<VyronEvent> get events {
     if (kIsWeb) return const Stream.empty();
-    _cachedStream ??= _event.receiveBroadcastStream().map((raw) {
-      if (raw is Map) {
-        return raw.map((k, v) => MapEntry(k.toString(), v));
-      }
-      return <String, dynamic>{'type': 'status', 'message': raw.toString()};
-    });
+    _cachedStream ??= _event
+        .receiveBroadcastStream()
+        .map((raw) => VyronEvent.fromRaw(raw));
     return _cachedStream!;
   }
 
@@ -42,9 +66,8 @@ class VyronBridge {
       );
     }
     try {
-      final res = await _method.invokeMapMethod<String, dynamic>(
-        'checkPermissions',
-      );
+      final raw = await _method.invokeMethod('checkPermissions');
+      final res = raw is Map ? raw : null;
       return VyronPermissions(
         accessibility: res?['accessibility'] == true,
         overlay: res?['overlay'] == true,
