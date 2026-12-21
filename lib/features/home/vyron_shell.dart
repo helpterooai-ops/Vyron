@@ -4,11 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/bridge/vyron_bridge.dart';
+import '../../core/config/vyron_config.dart';
 import '../../core/theme/vyron_theme.dart';
 import '../../core/widgets/vyron_glass.dart';
 import '../../core/widgets/vyron_icons.dart';
-import '../onboarding/onboarding_screen.dart';
 import '../permissions/permissions_screen.dart';
+import '../routines/routines_tab.dart';
+import '../settings/settings_tab.dart';
 
 class VyronShell extends ConsumerStatefulWidget {
   const VyronShell({super.key});
@@ -19,19 +21,13 @@ class VyronShell extends ConsumerStatefulWidget {
 
 class _VyronShellState extends ConsumerState<VyronShell> {
   int _tab = 0;
-
-  // الافتراضي يبدأ موقفاً (في وضع السكون) حتى يضغط المستخدم تشغيل
   bool _agentActive = false;
   bool _topBarOpen = false;
-  bool _riskGate = true;
-  bool _whisperMode = true;
-
-  // موضع حر كامل للزر العائم (أفقياً وعمودياً في وضع المعاينة على الويب)
   Offset _orbOffset = const Offset(14, 270);
 
   final _commandController = TextEditingController();
   StreamSubscription<VyronEvent>? _eventsSub;
-  String _liveStatus = 'ڤايرون في وضع السكون.. اضغط زر الطاقة للتفعيل';
+  String _liveStatus = 'ڤايرون في وضع السكون.. اضغط زر التشغيل للبدء';
 
   @override
   void initState() {
@@ -46,12 +42,13 @@ class _VyronShellState extends ConsumerState<VyronShell> {
     setState(() {
       _agentActive = running;
       _liveStatus = running
-          ? 'ڤايرون نشط — الزر العائم جاهز فوق كل التطبيقات'
-          : 'ڤايرون في وضع السكون.. اضغط زر الطاقة للتفعيل';
+          ? 'ڤايرون نشط ومستعد لاستقبال أوامرك مباشرة'
+          : 'ڤايرون في وضع السكون.. اضغط زر التشغيل للبدء';
     });
 
     _eventsSub = VyronBridge.events.listen((event) {
       if (!mounted) return;
+      ref.read(vyronConfigProvider.notifier).recordEvent(event);
       setState(() {
         if (event.type == 'service_state') {
           _agentActive = event.running;
@@ -65,6 +62,8 @@ class _VyronShellState extends ConsumerState<VyronShell> {
 
   Future<void> _toggleAgent() async {
     HapticFeedback.mediumImpact();
+    final config = ref.read(vyronConfigProvider);
+
     if (!_agentActive) {
       if (!kIsWeb) {
         final perms = await VyronBridge.checkPermissions();
@@ -75,22 +74,18 @@ class _VyronShellState extends ConsumerState<VyronShell> {
           );
           return;
         }
-        final ok = await VyronBridge.startAgent(
-          riskGate: _riskGate,
-          whisperMode: _whisperMode,
-        );
+        final ok = await VyronBridge.startAgent(config.toNativePayload());
         if (!mounted) return;
         setState(() {
           _agentActive = ok;
           _liveStatus = ok
-              ? 'تم تشغيل ڤايرون — الزر العائم ظاهر الآن فوق كل التطبيقات'
+              ? 'تم تفعيل ڤايرون — تحدّث مباشرة لتنفيذ أي مهمة'
               : 'تعذّر التشغيل، تأكد من صلاحية الظهور فوق التطبيقات';
         });
       } else {
         setState(() {
           _agentActive = true;
-          _liveStatus =
-              'ڤايرون نشط.. اسحب الزر العائم لأي مكان أو المسه لفتح الشريط';
+          _liveStatus = 'ڤايرون نشط.. جرّب تحريك نقطة التحكم أو لمسها';
         });
       }
     } else {
@@ -118,13 +113,6 @@ class _VyronShellState extends ConsumerState<VyronShell> {
     }
   }
 
-  Future<void> _syncConfig() async {
-    await VyronBridge.updateConfig(
-      riskGate: _riskGate,
-      whisperMode: _whisperMode,
-    );
-  }
-
   @override
   void dispose() {
     _eventsSub?.cancel();
@@ -136,6 +124,7 @@ class _VyronShellState extends ConsumerState<VyronShell> {
   Widget build(BuildContext context) {
     final p = VyronPalette.of(context);
     final mode = ref.watch(themeModeProvider);
+    final config = ref.watch(vyronConfigProvider);
     final media = MediaQuery.of(context);
 
     final maxX = (media.size.width - 54).clamp(10.0, double.infinity);
@@ -149,20 +138,26 @@ class _VyronShellState extends ConsumerState<VyronShell> {
       body: VyronBackdrop(
         child: Stack(
           children: [
-            // محتوى التبويبات
             SafeArea(
               bottom: false,
               child: IndexedStack(
                 index: _tab,
                 children: [
-                  _buildHomeTab(context, p, mode),
-                  _buildSkillsTab(context, p),
-                  _buildSettingsTab(context, p, mode),
+                  _buildHomeTab(context, p, mode, config),
+                  RoutinesTab(
+                    onCommandDispatched: (cmd) {
+                      setState(() {
+                        _tab = 0;
+                        _liveStatus = 'جاري تنفيذ: «$cmd»';
+                      });
+                    },
+                  ),
+                  const SettingsTab(),
                 ],
               ),
             ),
 
-            // الشريط السفلي الزجاجي المنحني
+            // الشريط السفلي المنحني
             Positioned(
               left: 22,
               right: 22,
@@ -176,7 +171,6 @@ class _VyronShellState extends ConsumerState<VyronShell> {
               ),
             ),
 
-            // معاينة الزر العائم والشريط العلوي داخل التطبيق في وضع الويب فقط
             if (kIsWeb && _topBarOpen)
               Positioned.fill(
                 child: GestureDetector(
@@ -265,7 +259,6 @@ class _VyronShellState extends ConsumerState<VyronShell> {
                 ),
               ),
 
-            // الزر العائم الصغير بحرية تحريك كاملة في كل الاتجاهات (X و Y)
             if (kIsWeb && _agentActive && !_topBarOpen)
               Positioned(
                 left: clampedX,
@@ -301,11 +294,22 @@ class _VyronShellState extends ConsumerState<VyronShell> {
     );
   }
 
-  Widget _buildHomeTab(BuildContext context, VyronPalette p, ThemeMode mode) {
+  Widget _buildHomeTab(
+    BuildContext context,
+    VyronPalette p,
+    ThemeMode mode,
+    VyronConfigState config,
+  ) {
+    final engineLabel = config.aiMode == 'local_only'
+        ? 'الوضع المحلي السريع • 0 توكن'
+        : config.hasApiKey
+            ? 'الذكاء الهجين جاهز • ${config.activeModel}'
+            : 'أضف مفتاح Gemini من الإعدادات لتفعيل الذكاء الهجين';
+
     return ListView(
       padding: const EdgeInsets.fromLTRB(22, 14, 22, 128),
       children: [
-        // الهيدر
+        // الهيدر العربي الصافي
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
@@ -334,10 +338,9 @@ class _VyronShellState extends ConsumerState<VyronShell> {
                           ),
                     ),
                     Text(
-                      'VYRON OS AGENT',
+                      'المساعد الصوتي المستقل',
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
                             color: p.textMuted,
-                            letterSpacing: 1.4,
                           ),
                     ),
                   ],
@@ -355,9 +358,9 @@ class _VyronShellState extends ConsumerState<VyronShell> {
           ],
         ),
 
-        const SizedBox(height: 26),
+        const SizedBox(height: 24),
 
-        // بطاقة التشغيل المركزية الزجاجية
+        // بطاقة التشغيل المركزية
         VyronGlass(
           radius: 36,
           blur: 32,
@@ -409,8 +412,8 @@ class _VyronShellState extends ConsumerState<VyronShell> {
               const SizedBox(height: 8),
               Text(
                 _agentActive
-                    ? 'الزر العائم ظاهر الآن ويمكنك تحريكه لأي مكان؛ المسه لفتح الشريط العلوي والتحدث مباشرة.'
-                    : 'اضغط على زر الطاقة الزجاجي لتشغيل الوكيل وإظهار الزر العائم المصغّر.',
+                    ? 'تحدّث بأمرك مباشرة داخل أي تطبيق، أو اسحب نقطة التحكم لأي مكان على الشاشة.'
+                    : 'اضغط زر التشغيل لتفعيل الاستماع المباشر وإظهار نقطة التحكم العائمة.',
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: p.textSecondary,
@@ -421,7 +424,61 @@ class _VyronShellState extends ConsumerState<VyronShell> {
           ),
         ),
 
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
+
+        // شارة حالة محرك الذكاء الهجين
+        VyronGlass(
+          radius: 24,
+          blur: 24,
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 15),
+          onTap: () => setState(() => _tab = 2),
+          child: Row(
+            children: [
+              VyronGlass(
+                radius: 14,
+                blur: 14,
+                elevated: false,
+                tintColor: config.hasApiKey ? p.accent : null,
+                padding: const EdgeInsets.all(10),
+                child: VyronIcon(
+                  VyronIcons.spark,
+                  size: 18,
+                  color: config.hasApiKey ? p.accent : p.textMuted,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'حالة محرك الذكاء',
+                      style: Theme.of(context)
+                          .textTheme
+                          .labelSmall
+                          ?.copyWith(color: p.textMuted),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      engineLabel,
+                      style: Theme.of(context)
+                          .textTheme
+                          .bodySmall
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                  ],
+                ),
+              ),
+              VyronIcon(
+                VyronIcons.arrowLeft,
+                size: 16,
+                color: p.textMuted,
+              ),
+            ],
+          ),
+        ),
+
+        const SizedBox(height: 14),
 
         // بطاقة الحالة الحية
         VyronGlass(
@@ -449,7 +506,7 @@ class _VyronShellState extends ConsumerState<VyronShell> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'الحالة الحية',
+                      'آخر نشاط',
                       style: Theme.of(context).textTheme.labelMedium?.copyWith(
                             color: p.textMuted,
                           ),
@@ -470,162 +527,6 @@ class _VyronShellState extends ConsumerState<VyronShell> {
       ],
     );
   }
-
-  Widget _buildSkillsTab(BuildContext context, VyronPalette p) {
-    final skills = const [
-      ('افتح واتساب', 'تشغيل تطبيق واتساب مباشرة عبر الوكيل'),
-      ('افتح يوتيوب', 'فتح تطبيق يوتيوب فوراً'),
-      ('افتح الإعدادات', 'الدخول السريع إلى إعدادات النظام'),
-    ];
-
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(22, 20, 22, 128),
-      children: [
-        Text(
-          'المهارات السريعة',
-          style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.w800,
-              ),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          'اضغط على أي مهارة لتجربة تنفيذها المباشر عبر ڤايرون.',
-          style: Theme.of(context)
-              .textTheme
-              .bodySmall
-              ?.copyWith(color: p.textSecondary),
-        ),
-        const SizedBox(height: 22),
-        for (final item in skills) ...[
-          VyronGlass(
-            radius: 28,
-            blur: 26,
-            padding: const EdgeInsets.all(20),
-            onTap: () {
-              setState(() {
-                _tab = 0;
-                _liveStatus = 'تم تشغيل مهارة: «${item.$1}»';
-              });
-              VyronBridge.executeCommand(item.$1);
-            },
-            child: Row(
-              children: [
-                VyronGlass(
-                  radius: 18,
-                  blur: 14,
-                  elevated: false,
-                  tintColor: p.accent,
-                  padding: const EdgeInsets.all(12),
-                  child: VyronIcon(
-                    VyronIcons.skills,
-                    size: 20,
-                    color: p.accent,
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        item.$1,
-                        style: Theme.of(context)
-                            .textTheme
-                            .titleSmall
-                            ?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        item.$2,
-                        style: Theme.of(context)
-                            .textTheme
-                            .bodySmall
-                            ?.copyWith(color: p.textSecondary),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 14),
-        ],
-      ],
-    );
-  }
-
-  Widget _buildSettingsTab(
-    BuildContext context,
-    VyronPalette p,
-    ThemeMode mode,
-  ) {
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(22, 20, 22, 128),
-      children: [
-        Text(
-          'الإعدادات',
-          style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.w800,
-              ),
-        ),
-        const SizedBox(height: 22),
-        VyronGlass(
-          radius: 30,
-          blur: 26,
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-          child: Column(
-            children: [
-              _SettingSwitchRow(
-                title: 'الوضع الزجاجي الداكن',
-                subtitle: 'الافتراضي هو الوضع الفاتح اللؤلؤي المشرق',
-                value: mode == ThemeMode.dark,
-                onChanged: (v) =>
-                    ref.read(themeModeProvider.notifier).setDark(v),
-              ),
-              Divider(color: p.borderSubtle, height: 1),
-              _SettingSwitchRow(
-                title: 'درع الأمان التفاعلي',
-                subtitle: 'طلب تأكيد قبل الإرسال أو الحذف أو الاتصال',
-                value: _riskGate,
-                onChanged: (v) {
-                  setState(() => _riskGate = v);
-                  _syncConfig();
-                },
-              ),
-              Divider(color: p.borderSubtle, height: 1),
-              _SettingSwitchRow(
-                title: 'الرد الصوتي المختصر',
-                subtitle: 'إعلامك بالخطوات بكلمتين فقط أثناء التنفيذ',
-                value: _whisperMode,
-                onChanged: (v) {
-                  setState(() => _whisperMode = v);
-                  _syncConfig();
-                },
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 18),
-        VyronGlassButton(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-          onTap: () => Navigator.of(context).pushReplacement(
-            MaterialPageRoute(builder: (_) => const OnboardingScreen()),
-          ),
-          child: const Text('إعادة عرض شاشات الترحيب'),
-        ),
-        const SizedBox(height: 12),
-        VyronGlassButton(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-          onTap: () => Navigator.of(context).pushReplacement(
-            MaterialPageRoute(builder: (_) => const PermissionsScreen()),
-          ),
-          child: const Text('فحص الصلاحيات'),
-        ),
-      ],
-    );
-  }
 }
 
 class _LiquidGlassDock extends StatelessWidget {
@@ -639,7 +540,7 @@ class _LiquidGlassDock extends StatelessWidget {
 
   static const _items = [
     (VyronIcons.home, 'الرئيسية'),
-    (VyronIcons.skills, 'المهارات'),
+    (VyronIcons.skills, 'الاختصارات'),
     (VyronIcons.settings, 'الإعدادات'),
   ];
 
@@ -731,55 +632,6 @@ class _LiquidGlassDock extends StatelessWidget {
             );
           },
         ),
-      ),
-    );
-  }
-}
-
-class _SettingSwitchRow extends StatelessWidget {
-  final String title;
-  final String subtitle;
-  final bool value;
-  final ValueChanged<bool> onChanged;
-
-  const _SettingSwitchRow({
-    required this.title,
-    required this.subtitle,
-    required this.value,
-    required this.onChanged,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final p = VyronPalette.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 15),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  subtitle,
-                  style: Theme.of(context)
-                      .textTheme
-                      .bodySmall
-                      ?.copyWith(color: p.textSecondary),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 12),
-          VyronGlassSwitch(value: value, onChanged: onChanged),
-        ],
       ),
     );
   }

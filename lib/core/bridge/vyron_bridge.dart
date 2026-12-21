@@ -20,19 +20,26 @@ class VyronEvent {
   final String type;
   final String message;
   final bool running;
+  final int tokens;
+  final String model;
 
   const VyronEvent({
     required this.type,
     required this.message,
     required this.running,
+    this.tokens = 0,
+    this.model = '',
   });
 
   factory VyronEvent.fromRaw(dynamic raw) {
     if (raw is Map) {
+      final t = raw['tokens'];
       return VyronEvent(
         type: raw['type']?.toString() ?? 'status',
         message: raw['message']?.toString() ?? '',
         running: raw['running'] == true,
+        tokens: t is int ? t : int.tryParse(t?.toString() ?? '0') ?? 0,
+        model: raw['model']?.toString() ?? '',
       );
     }
     return VyronEvent(
@@ -41,6 +48,18 @@ class VyronEvent {
       running: false,
     );
   }
+}
+
+class VyronAiStats {
+  final int totalTokens;
+  final int totalCalls;
+  final String activeModel;
+
+  const VyronAiStats({
+    required this.totalTokens,
+    required this.totalCalls,
+    required this.activeModel,
+  });
 }
 
 class VyronBridge {
@@ -112,16 +131,10 @@ class VyronBridge {
     }
   }
 
-  static Future<bool> startAgent({
-    required bool riskGate,
-    required bool whisperMode,
-  }) async {
+  static Future<bool> startAgent(Map<String, dynamic> config) async {
     if (kIsWeb) return true;
     try {
-      final started = await _method.invokeMethod<bool>('startAgent', {
-        'riskGate': riskGate,
-        'whisperMode': whisperMode,
-      });
+      final started = await _method.invokeMethod<bool>('startAgent', config);
       return started == true;
     } catch (_) {
       return false;
@@ -138,16 +151,43 @@ class VyronBridge {
     }
   }
 
-  static Future<void> updateConfig({
-    required bool riskGate,
-    required bool whisperMode,
-  }) async {
+  static Future<void> updateConfig(Map<String, dynamic> config) async {
     if (kIsWeb) return;
     try {
-      await _method.invokeMethod('updateConfig', {
-        'riskGate': riskGate,
-        'whisperMode': whisperMode,
-      });
+      await _method.invokeMethod('updateConfig', config);
+    } catch (_) {}
+  }
+
+  static Future<VyronAiStats> getAiStats() async {
+    if (kIsWeb) {
+      return const VyronAiStats(
+        totalTokens: 0,
+        totalCalls: 0,
+        activeModel: 'gemini-2.5-flash-lite',
+      );
+    }
+    try {
+      final raw = await _method.invokeMethod('getAiStats');
+      final map = raw is Map ? raw : null;
+      return VyronAiStats(
+        totalTokens: (map?['tokens'] as num?)?.toInt() ?? 0,
+        totalCalls: (map?['calls'] as num?)?.toInt() ?? 0,
+        activeModel:
+            map?['activeModel']?.toString() ?? 'gemini-2.5-flash-lite',
+      );
+    } catch (_) {
+      return const VyronAiStats(
+        totalTokens: 0,
+        totalCalls: 0,
+        activeModel: 'gemini-2.5-flash-lite',
+      );
+    }
+  }
+
+  static Future<void> resetTokenStats() async {
+    if (kIsWeb) return;
+    try {
+      await _method.invokeMethod('resetTokenStats');
     } catch (_) {}
   }
 

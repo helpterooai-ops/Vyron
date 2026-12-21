@@ -123,14 +123,14 @@ class _PermissionsScreenState extends State<PermissionsScreen>
                 ),
                 const SizedBox(height: 20),
                 Text(
-                  'تجهيز صلاحيات ڤايرون',
+                  'تفعيل صلاحيات ڤايرون',
                   style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                         fontWeight: FontWeight.w800,
                       ),
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'فعّل هذه الصلاحيات الثلاث ليتمكن الوكيل من سماعك والظهور والتحكم بسلاسة فوق التطبيقات.',
+                  'امنح الصلاحيات الثلاث التالية ليتمكن ڤايرون من فهم الشاشة وتنفيذ أوامرك الصوتية فوق جميع التطبيقات.',
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                         color: p.textSecondary,
                         height: 1.6,
@@ -140,7 +140,7 @@ class _PermissionsScreenState extends State<PermissionsScreen>
                 _PermissionTile(
                   icon: VyronIcons.accessibility,
                   title: 'إمكانية الوصول',
-                  subtitle: 'قراءة عناصر الشاشة وتنفيذ النقر والكتابة تلقائياً',
+                  subtitle: 'قراءة عناصر الشاشة وتنفيذ النقر والتمرير والكتابة',
                   granted: _accessibility,
                   onTap: _handleAccessibility,
                 ),
@@ -148,7 +148,7 @@ class _PermissionsScreenState extends State<PermissionsScreen>
                 _PermissionTile(
                   icon: VyronIcons.layers,
                   title: 'الظهور فوق التطبيقات',
-                  subtitle: 'عرض الزر العائم الصغير وشريط الأوامر الزجاجي العلوي',
+                  subtitle: 'عرض نقطة التحكم ومؤشر اللمس وشريط الأوامر السريع',
                   granted: _overlay,
                   onTap: _handleOverlay,
                 ),

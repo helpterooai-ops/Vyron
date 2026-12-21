@@ -18,25 +18,25 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
   final _slides = const [
     (
-      icon: VyronIcons.vyronMark,
-      badge: 'الجيل الجديد من التحكم',
-      title: 'تحكّم بجوالك\nبصوتك فقط',
+      icon: VyronIcons.mic,
+      badge: 'تفاعل صوتي مباشر',
+      title: 'تحكّم بهاتفك\nوكأنك تستخدم يديك',
       desc:
-          'ڤايرون يفهم الشاشة وينفّذ أوامرك لحظة كلامك؛ يفتح التطبيقات، يبحث، ويكتب بسلاسة طبيعية بدون لمس.',
+          'تحدّث بأمرك مباشرة وسيتولى ڤايرون فتح التطبيقات، التنقّل بين الصفحات، البحث، والكتابة أمام عينك بدون الحاجة للمس الشاشة.',
     ),
     (
-      icon: VyronIcons.layers,
-      badge: 'حضور زجاجي غير مزعج',
-      title: 'زر عائم خفي\nينسدل منه شريط ذكي',
+      icon: VyronIcons.spark,
+      badge: 'ذكاء هجين متعدد الخطوات',
+      title: 'ينجز المهام المركّبة\nداخل أي تطبيق',
       desc:
-          'نقطة زجاجية صغيرة جداً تبقى هادئة على طرف شاشتك؛ وبلمسة واحدة يظهر شريط الأوامر العلوي ويختفي فور النقر خارجه.',
+          'مرّر الفيديوهات، سجّل الإعجاب، اكتب التعليقات، أو ابحث في كروم ويوتيوب بخطوة واحدة بفضل فهمه المباشر لعناصر الشاشة.',
     ),
     (
       icon: VyronIcons.shield,
-      badge: 'درع الأمان التفاعلي',
-      title: 'يتوقف تلقائياً\nقبل القرارات الحساسة',
+      badge: 'خصوصية وأمان كامل',
+      title: 'القرارات الحساسة\nتبقى بيدك دائماً',
       desc:
-          'لا يرسل رسالة ولا يحذف شيئاً قبل أخذ موافقتك المباشرة، لتبقى السيطرة الكاملة والخصوصية بيدك دائماً.',
+          'يتجاهل أحاديثك الجانبية مع الآخرين، ويتوقف تلقائياً لطلب موافقتك قبل الإرسال أو الحذف أو إجراء أي اتصال.',
     ),
   ];
 
@@ -82,7 +82,6 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             padding: const EdgeInsets.symmetric(vertical: 14),
             child: Column(
               children: [
-                // الشريط العلوي
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 22),
                   child: Row(
@@ -138,10 +137,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                     ],
                   ),
                 ),
-
                 const Spacer(),
-
-                // بطاقات الشرح الزجاجية ذات الطبقات العميقة والتفاعل اللمسي
                 SizedBox(
                   height: 430,
                   child: PageView.builder(
@@ -175,7 +171,6 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                               child: Column(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
-                                  // طبقة عدسة كريستالية مزدوجة للأيقونة
                                   Stack(
                                     alignment: Alignment.center,
                                     children: [
@@ -187,7 +182,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                                           gradient: RadialGradient(
                                             colors: [
                                               p.accent.withAlpha(
-                                                  p.isDark ? 65 : 42),
+                                                p.isDark ? 65 : 42,
+                                              ),
                                               p.accent.withAlpha(0),
                                             ],
                                           ),
@@ -200,12 +196,11 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                                         blur: 22,
                                         elevated: false,
                                         tintColor: p.accent,
-                                        child: Center(
-                                          child: VyronIcon(
-                                            slide.icon,
-                                            size: 36,
-                                            color: p.accent,
-                                          ),
+                                        alignment: Alignment.center,
+                                        child: VyronIcon(
+                                          slide.icon,
+                                          size: 36,
+                                          color: p.accent,
                                         ),
                                       ),
                                     ],
@@ -263,10 +258,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                     },
                   ),
                 ),
-
                 const SizedBox(height: 18),
-
-                // مؤشر الصفحات الزجاجي
                 VyronGlass(
                   radius: 999,
                   blur: 18,
@@ -298,10 +290,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                     }),
                   ),
                 ),
-
                 const Spacer(),
-
-                // زر المتابعة الزجاجي
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 22),
                   child: VyronGlassButton(
@@ -313,7 +302,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Text(_index == _slides.length - 1
-                            ? 'الانتقال للصلاحيات'
+                            ? 'تجهيز الصلاحيات'
                             : 'التالي'),
                         const SizedBox(width: 8),
                         const VyronIcon(VyronIcons.arrowLeft, size: 18),

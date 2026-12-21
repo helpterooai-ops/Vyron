@@ -23,6 +23,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        VyronEventBus.loadPersisted(this)
 
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, eventChannelName)
             .setStreamHandler(object : EventChannel.StreamHandler {
@@ -82,8 +83,7 @@ class MainActivity : FlutterActivity() {
                         result.success(VyronEventBus.isOverlayRunning)
                     }
                     "startAgent" -> {
-                        VyronEventBus.riskGateEnabled = call.argument<Boolean>("riskGate") ?: true
-                        VyronEventBus.whisperModeEnabled = call.argument<Boolean>("whisperMode") ?: true
+                        VyronEventBus.applyConfig(this, call.arguments as? Map<*, *>)
                         if (!canDrawOverlays()) {
                             result.success(false)
                             return@setMethodCallHandler
@@ -101,8 +101,21 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "updateConfig" -> {
-                        VyronEventBus.riskGateEnabled = call.argument<Boolean>("riskGate") ?: true
-                        VyronEventBus.whisperModeEnabled = call.argument<Boolean>("whisperMode") ?: true
+                        VyronEventBus.applyConfig(this, call.arguments as? Map<*, *>)
+                        result.success(true)
+                    }
+                    "getAiStats" -> {
+                        VyronEventBus.loadPersisted(this)
+                        result.success(
+                            mapOf(
+                                "tokens" to VyronEventBus.totalTokens,
+                                "calls" to VyronEventBus.totalCalls,
+                                "activeModel" to VyronEventBus.activeModel
+                            )
+                        )
+                    }
+                    "resetTokenStats" -> {
+                        VyronEventBus.resetStats(this)
                         result.success(true)
                     }
                     "executeCommand" -> {

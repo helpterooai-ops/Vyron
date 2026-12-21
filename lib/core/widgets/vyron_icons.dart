@@ -26,10 +26,12 @@ class VyronIcon extends StatelessWidget {
 }
 
 class VyronIcons {
+  /// شعار ڤايرون الهندسي الجديد (نظيف، متوازن، مع نقطة تركيز مركزية)
   static const String vyronMark = '''
-<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M4 5.5L12 19.5L20 5.5"/>
-  <path d="M8.5 5.5L12 12L15.5 5.5"/>
+<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M5.5 7.5L16 25.5L26.5 7.5"/>
+  <path d="M11.5 7.5L16 15.2L20.5 7.5"/>
+  <circle cx="16" cy="7.5" r="1.4" fill="currentColor" stroke="none"/>
 </svg>''';
 
   static const String home = '''
@@ -40,8 +42,7 @@ class VyronIcons {
 
   static const String skills = '''
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/>
-  <path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/>
+  <path d="M13 2.5L4.5 13h6.5l-1 8.5L19.5 11H13l0-8.5z"/>
 </svg>''';
 
   static const String settings = '''
@@ -121,5 +122,49 @@ class VyronIcons {
   <line x1="12" y1="5" x2="12" y2="19"/>
   <line x1="16" y1="8.5" x2="16" y2="15.5"/>
   <line x1="20" y1="11" x2="20" y2="13"/>
+</svg>''';
+
+  static const String spark = '''
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/>
+  <path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/>
+</svg>''';
+
+  static const String key = '''
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="8" cy="14" r="4"/>
+  <path d="M11.2 11.2L20 3"/>
+  <path d="M17 6l2.5 2.5"/>
+  <path d="M14.5 8.5l2 2"/>
+</svg>''';
+
+  static const String plus = '''
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <line x1="12" y1="5" x2="12" y2="19"/>
+  <line x1="5" y1="12" x2="19" y2="12"/>
+</svg>''';
+
+  static const String trash = '''
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <polyline points="4 7 20 7"/>
+  <path d="M9 7V4.5h6V7"/>
+  <path d="M6.5 7l1 13h9l1-13"/>
+</svg>''';
+
+  static const String history = '''
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="12" cy="12" r="8.5"/>
+  <polyline points="12 7.5 12 12 15.5 14"/>
+</svg>''';
+
+  static const String eye = '''
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/>
+  <circle cx="12" cy="12" r="2.5"/>
+</svg>''';
+
+  static const String play = '''
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+  <polygon points="7 5 19 12 7 19 7 5"/>
 </svg>''';
 }

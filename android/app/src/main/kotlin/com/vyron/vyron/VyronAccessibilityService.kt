@@ -13,6 +13,8 @@ import android.speech.tts.TextToSpeech
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitListener {
 
@@ -21,60 +23,40 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
         var instance: VyronAccessibilityService? = null
     }
 
-    private sealed class AgentStep {
-        data class OpenApp(val appName: String) : AgentStep()
-        data class OpenChannel(val channelName: String) : AgentStep()
-        data class Search(val query: String) : AgentStep()
-        data class TypeText(val text: String, val submit: Boolean = false) : AgentStep()
-        data class TapTarget(val target: String, val bypassRisk: Boolean = false) : AgentStep()
-        data class ReplyToPerson(val personName: String) : AgentStep()
-        data class Swipe(val direction: String) : AgentStep()
-        data class GlobalNav(val action: Int, val label: String) : AgentStep()
-        data class Wait(val ms: Long) : AgentStep()
-    }
-
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val stepQueue = ArrayDeque<AgentStep>()
+    private val aiExecutor = Executors.newSingleThreadExecutor()
+    private val taskGeneration = AtomicInteger(0)
+
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
-    private val sensitiveKeywords = listOf(
-        "إرسال", "ارسال", "حذف", "مسح", "إزالة", "ازالة",
-        "دفع", "شراء", "تأكيد الطلب", "اتصال", "مكالمة", "نشر",
-        "send", "delete", "remove", "pay", "buy", "call", "post"
-    )
+    private var pendingRiskRect: Rect? = null
+    private var pendingRiskGoal: String? = null
+    private var pendingRiskHistory: MutableList<String> = mutableListOf()
 
-    // مرادفات ذكية لأزرار التطبيقات العربية والإنجليزية (تيك توك، يوتيوب، واتساب، إلخ)
-    private val uiSynonyms = mapOf(
-        "البريد الوارد" to listOf("البريد الوارد", "الوارد", "صندوق الوارد", "inbox", "الرسائل", "messages"),
-        "الرسائل" to listOf("الرسائل", "البريد الوارد", "محادثات", "messages", "inbox", "chats"),
-        "بحث" to listOf("بحث", "ابحث", "اكتشف", "search", "explore"),
-        "الملف الشخصي" to listOf("الملف الشخصي", "ملفي", "انت", "profile", "me"),
-        "ملفي" to listOf("الملف الشخصي", "ملفي", "profile"),
-        "ارسال" to listOf("ارسال", "إرسال", "send"),
-        "تعليقات" to listOf("تعليقات", "تعليق", "comments", "comment"),
-        "الاشتراكات" to listOf("الاشتراكات", "subscriptions"),
-        "الرئيسيه" to listOf("الرئيسية", "الصفحة الرئيسية", "home")
+    private val sensitiveKeywords = listOf(
+        "ارسال", "إرسال", "حذف", "مسح", "ازاله", "إزالة",
+        "دفع", "شراء", "اتصال", "مكالمه", "نشر",
+        "send", "delete", "remove", "pay", "buy", "call", "post"
     )
 
     private val appAliases = mapOf(
         "واتساب" to listOf("whatsapp", "واتساب", "واتس"),
         "واتس" to listOf("whatsapp", "واتساب", "واتس"),
         "يوتيوب" to listOf("youtube", "يوتيوب"),
-        "تيك توك" to listOf("tiktok", "تيك توك", "تيكتوك"),
-        "تيكتوك" to listOf("tiktok", "تيك توك", "تيكتوك"),
+        "تيك توك" to listOf("tiktok", "musically", "trill", "تيك توك", "تيكتوك"),
+        "تيكتوك" to listOf("tiktok", "musically", "trill", "تيك توك", "تيكتوك"),
+        "جوجل كروم" to listOf("chrome", "كروم", "جوجل كروم"),
+        "قوقل كروم" to listOf("chrome", "كروم", "جوجل كروم"),
+        "كروم" to listOf("chrome", "كروم"),
         "تليجرام" to listOf("telegram", "تليجرام", "تيليجرام"),
         "تلجرام" to listOf("telegram", "تليجرام", "تيليجرام"),
         "انستقرام" to listOf("instagram", "انستقرام", "انستا"),
         "انستا" to listOf("instagram", "انستقرام", "انستا"),
-        "كروم" to listOf("chrome", "كروم"),
         "الاعدادات" to listOf("settings", "الإعدادات", "الضبط"),
-        "الإعدادات" to listOf("settings", "الإعدادات", "الضبط"),
         "الضبط" to listOf("settings", "الإعدادات", "الضبط"),
         "الكاميرا" to listOf("camera", "الكاميرا"),
-        "كاميرا" to listOf("camera", "الكاميرا"),
         "الخرائط" to listOf("maps", "خرائط"),
-        "خرائط" to listOf("maps", "خرائط"),
         "الهاتف" to listOf("phone", "dialer", "الهاتف"),
         "الرسائل" to listOf("messages", "الرسائل"),
         "المعرض" to listOf("gallery", "photos", "المعرض", "الاستوديو"),
@@ -86,8 +68,9 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        VyronEventBus.loadPersisted(this)
         tts = TextToSpeech(this, this)
-        VyronEventBus.emit("status", "محرك التحكم البشري متصل وجاهز")
+        VyronEventBus.emit("status", "محرك ڤايرون الهجين متصل وجاهز")
     }
 
     override fun onInit(status: Int) {
@@ -103,7 +86,7 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
     override fun onInterrupt() {}
 
     override fun onDestroy() {
-        stepQueue.clear()
+        taskGeneration.incrementAndGet()
         VyronCursorOverlay.detach()
         tts?.stop()
         tts?.shutdown()
@@ -117,296 +100,447 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
         }
     }
 
-    fun executeCommand(rawCommand: String, bypassRisk: Boolean = false) {
-        val cleaned = rawCommand.trim()
-        val norm = normalizeArabic(cleaned)
+    fun executeCommand(rawCommand: String) {
+        val original = expandRoutineIfMatched(rawCommand.trim())
+        val norm = normalizeArabic(original)
         if (norm.isEmpty()) return
 
-        // التعامل مع تأكيد أو إلغاء درع الأمان
+        // 1. أمر الإيقاف الفوري
+        if (norm == "توقف" || norm == "وقف" || norm == "الغاء المهمه") {
+            taskGeneration.incrementAndGet()
+            clearPendingRisk()
+            VyronCursorOverlay.scheduleHide(250L)
+            VyronEventBus.setExecuting(false)
+            report("تم إيقاف المهمة فوراً", "تم الإيقاف")
+            return
+        }
+
+        // 2. معالجة تأكيد أو إلغاء درع الأمان
         if (VyronEventBus.pendingSensitiveTarget != null) {
             when {
                 norm == "تاكيد" || norm == "نعم" || norm == "تم" || norm == "موافق" || norm == "نفذ" -> {
-                    val target = VyronEventBus.pendingSensitiveTarget!!
-                    VyronEventBus.pendingSensitiveTarget = null
-                    stepQueue.clear()
-                    stepQueue.add(AgentStep.TapTarget(target, bypassRisk = true))
-                    startQueueExecution()
+                    val rect = pendingRiskRect
+                    val label = VyronEventBus.pendingSensitiveTarget ?: "العنصر"
+                    val resumeGoal = pendingRiskGoal
+                    val resumeHistory = pendingRiskHistory.toMutableList()
+                    clearPendingRisk()
+
+                    if (rect != null) {
+                        val gen = taskGeneration.incrementAndGet()
+                        VyronEventBus.setExecuting(true)
+                        VyronCursorOverlay.moveAndTap(this, rect.exactCenterX(), rect.exactCenterY()) {
+                            dispatchPhysicalTap(rect.exactCenterX(), rect.exactCenterY())
+                            report("تم التأكيد والضغط على: $label", "تم التنفيذ")
+                            if (resumeGoal != null) {
+                                resumeHistory.add("confirmed:$label")
+                                mainHandler.postDelayed({
+                                    runAiStep(gen, resumeGoal, 1, resumeHistory)
+                                }, 950L)
+                            } else {
+                                finishTask(gen)
+                            }
+                        }
+                    }
                     return
                 }
-                norm == "الغاء" || norm == "لا" || norm == "توقف" -> {
-                    VyronEventBus.pendingSensitiveTarget = null
-                    VyronCursorOverlay.scheduleHide(300L)
+                norm == "الغاء" || norm == "لا" -> {
+                    clearPendingRisk()
+                    VyronCursorOverlay.scheduleHide(250L)
                     report("تم إلغاء الإجراء الحساس", "تم الإلغاء")
                     return
                 }
             }
         }
 
-        val steps = parseIntoSteps(cleaned, bypassRisk)
-        if (steps.isEmpty()) {
-            report("لم أتعرف على خطوات الأمر: «$cleaned»", "")
+        val gen = taskGeneration.incrementAndGet()
+        clearPendingRisk()
+        VyronEventBus.setExecuting(true)
+
+        // 3. طبقة السرعة المحلية (0 توكن) للأوامر المباشرة الفورية في الوضع الهجين والمحلي
+        if (VyronEventBus.aiMode != "ai_only" && tryLocalZeroTokenCommand(gen, original, norm)) {
             return
         }
 
-        stepQueue.clear()
-        stepQueue.addAll(steps)
-        startQueueExecution()
+        // 4. طبقة العقل الهجين (Gemini Multi-Step Loop بمستوى Skydive)
+        if (VyronEventBus.aiMode != "local_only" && VyronEventBus.geminiApiKey.isNotBlank()) {
+            VyronEventBus.emit("ai_start", "العقل الهجين يحلّل الشاشة لـ: «$original»")
+            runAiStep(gen, original, 0, mutableListOf())
+            return
+        }
+
+        // 5. احتياطي محلي عند عدم إدخال مفتاح API
+        runLocalFallback(gen, original, norm)
     }
 
-    /** تحليل الجملة العربية الطويلة إلى سلسلة خطوات متتابعة ينفذها المؤشر أمام المستخدم */
-    private fun parseIntoSteps(rawInput: String, bypassRisk: Boolean): List<AgentStep> {
-        val clauses = splitClauses(rawInput)
-        val steps = mutableListOf<AgentStep>()
-
-        for ((index, clauseRaw) in clauses.withIndex()) {
-            val clause = clauseRaw.trim()
-            val norm = normalizeArabic(clause)
-            if (norm.isEmpty()) continue
-
-            if (index > 0) {
-                steps.add(AgentStep.Wait(900L))
+    /** استبدال عبارة الاختصار الصوتي بالمهمة الكاملة المحفوظة */
+    private fun expandRoutineIfMatched(input: String): String {
+        val normInput = normalizeArabic(input)
+        for (r in VyronEventBus.routines) {
+            val normTrigger = normalizeArabic(r.trigger)
+            if (normTrigger.isNotEmpty() && (normInput == normTrigger || normInput.contains(normTrigger))) {
+                VyronEventBus.emit("routine", "تشغيل اختصار «${r.trigger}»")
+                return r.instruction
             }
+        }
+        return input
+    }
 
-            when {
-                norm == "رجوع" || norm == "ارجع" || norm == "العوده" ->
-                    steps.add(AgentStep.GlobalNav(GLOBAL_ACTION_BACK, "رجوع"))
+    /** أوامر فورية بدون أي استهلاك توكن (التمرير، تيك توك، الإعجاب، فتح تطبيق منفرد، التنقل) */
+    private fun tryLocalZeroTokenCommand(gen: Int, original: String, norm: String): Boolean {
+        // تنقل النظام
+        when (norm) {
+            "رجوع", "ارجع", "العوده" -> {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                report("رجوع", "رجوع")
+                finishTask(gen)
+                return true
+            }
+            "الرئيسيه", "الهوم", "الشاشه الرئيسيه" -> {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+                report("الشاشة الرئيسية", "الرئيسية")
+                finishTask(gen)
+                return true
+            }
+            "الاشعارات", "افتح الاشعارات" -> {
+                performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+                report("فتح الإشعارات", "الإشعارات")
+                finishTask(gen)
+                return true
+            }
+            "التطبيقات الاخيره", "الاخيره" -> {
+                performGlobalAction(GLOBAL_ACTION_RECENTS)
+                report("التطبيقات الأخيرة", "الأخيرة")
+                finishTask(gen)
+                return true
+            }
+        }
 
-                norm == "الرئيسيه" || norm == "الهوم" || norm == "الشاشه الرئيسيه" ->
-                    steps.add(AgentStep.GlobalNav(GLOBAL_ACTION_HOME, "الرئيسية"))
+        // أوامر تيك توك والفيديوهات السريعة (0 توكن)
+        val nextVideoMatches = listOf(
+            "انكش", "انكش الفيديو", "انكش الفيديو اللي بعده", "الفيديو اللي بعده",
+            "اللي بعده", "التالي", "قلب", "مرر لتحت", "انزل", "اسحب لتحت", "تحت"
+        )
+        if (nextVideoMatches.any { norm == it || norm.startsWith("$it ") } && !isCompoundTask(norm)) {
+            performVisualSwipe("up") {
+                report("الفيديو التالي", "")
+                finishTask(gen)
+            }
+            return true
+        }
 
-                norm == "التطبيقات الاخيره" || norm == "الاخيره" ->
-                    steps.add(AgentStep.GlobalNav(GLOBAL_ACTION_RECENTS, "الأخيرة"))
+        val prevVideoMatches = listOf(
+            "الفيديو اللي قبله", "اللي قبله", "السابق", "ارجع للفيديو", "اطلع", "اسحب لفوق", "فوق"
+        )
+        if (prevVideoMatches.any { norm == it } && !isCompoundTask(norm)) {
+            performVisualSwipe("down") {
+                report("الفيديو السابق", "")
+                finishTask(gen)
+            }
+            return true
+        }
 
-                norm == "الاشعارات" || norm == "افتح الاشعارات" ->
-                    steps.add(AgentStep.GlobalNav(GLOBAL_ACTION_NOTIFICATIONS, "الإشعارات"))
+        // أمر الإعجاب السريع (0 توكن)
+        val likeMatches = listOf("سوي اعجاب", "اعجاب", "حط اعجاب", "لايك", "حط لايك", "سوي لايك")
+        if (likeMatches.any { norm == it }) {
+            performInstantLike(gen)
+            return true
+        }
 
-                norm.contains("انزل") || norm.contains("اسحب لتحت") || norm == "تحت" ->
-                    steps.add(AgentStep.Swipe("down"))
-
-                norm.contains("اطلع") || norm.contains("اسحب لفوق") || norm == "فوق" ->
-                    steps.add(AgentStep.Swipe("up"))
-
-                norm.contains("اسحب يمين") || norm == "يمين" ->
-                    steps.add(AgentStep.Swipe("right"))
-
-                norm.contains("اسحب يسار") || norm == "يسار" ->
-                    steps.add(AgentStep.Swipe("left"))
-
-                else -> {
-                    val step = parseSingleClause(clause, norm, bypassRisk)
-                    if (step != null) steps.add(step)
+        // فتح تطبيق منفرد فقط (بدون مهام إضافية مركّبة بعده)
+        if (!isCompoundTask(norm)) {
+            val openPrefixes = listOf("افتح لي ", "افتح ", "شغل ")
+            for (prefix in openPrefixes) {
+                if (norm.startsWith(prefix)) {
+                    val appName = stripOriginalPrefix(original, prefix)
+                    if (appName.isNotEmpty() && findPackageForApp(appName) != null) {
+                        openAppVisually(appName) {
+                            finishTask(gen)
+                        }
+                        return true
+                    }
                 }
             }
         }
-        return steps
+
+        return false
     }
 
-    private fun splitClauses(input: String): List<String> {
-        val markers = listOf(
-            " وبعدين ", " بعدين ", " ثم ", " وبعدها ",
-            " وابحث عن ", " وابحث ", " واكتب له ", " واكتب لها ", " واكتب ",
-            " وادخل على ", " وادخل لي على ", " وادخل ",
-            " ورد على ", " وافتح ", " واضغط على ", " واضغط ", " وارسل "
+    private fun isCompoundTask(norm: String): Boolean {
+        val multiMarkers = listOf(
+            " و", " ثم ", " بعدين ", " وبعدين ", " ابحث ", " اكتب ", " علق ", " تعليق ", " رد ", " ارسل "
         )
-
-        var working = input
-        for (m in markers) {
-            val replacement = if (m.trim().startsWith("و") &&
-                !m.contains("بعدين") && !m.contains("بعدها")
-            ) {
-                " ||| " + m.trim().substring(1) + " "
-            } else {
-                " ||| "
-            }
-            working = working.replace(m, replacement)
-        }
-        return working.split("|||").map { it.trim() }.filter { it.isNotEmpty() }
+        return multiMarkers.any { norm.contains(it) }
     }
 
-    private fun parseSingleClause(clause: String, norm: String, bypassRisk: Boolean): AgentStep? {
-        // الدخول لقناة (مثلاً في يوتيوب أو تليجرام)
-        val channelPrefixes = listOf(
-            "ادخل لي على قناه ", "ادخل على قناه ", "افتح قناه ", "روح على قناه ", "قناه "
-        )
-        for (p in channelPrefixes) {
-            if (norm.startsWith(p)) {
-                val name = stripOriginalPrefix(clause, p)
-                if (name.isNotEmpty()) return AgentStep.OpenChannel(name)
+    private fun performInstantLike(gen: Int) {
+        val root = rootInActiveWindow
+        val pkg = root?.packageName?.toString()?.lowercase(Locale.ROOT) ?: ""
+
+        // في تيك توك وريلز: نقرتان سريعتان في منتصف الشاشة بالمؤشر الدائري
+        if (pkg.contains("musically") || pkg.contains("trill") || pkg.contains("tiktok")) {
+            val dm = resources.displayMetrics
+            val cx = dm.widthPixels * 0.5f
+            val cy = dm.heightPixels * 0.48f
+            VyronCursorOverlay.moveAndTap(this, cx, cy) {
+                dispatchDoubleTap(cx, cy) {
+                    report("تم تسجيل الإعجاب", "إعجاب")
+                    finishTask(gen)
+                }
+            }
+            return
+        }
+
+        // في باقي التطبيقات: البحث عن زر الإعجاب والضغط عليه
+        if (root != null) {
+            val likeNode = findBestNodeByQueries(root, listOf("اعجاب", "إعجاب", "like", "digg"))
+            if (likeNode != null) {
+                val rect = Rect()
+                likeNode.getBoundsInScreen(rect)
+                VyronCursorOverlay.moveAndTap(this, rect.exactCenterX(), rect.exactCenterY()) {
+                    dispatchPhysicalTap(rect.exactCenterX(), rect.exactCenterY())
+                    report("تم تسجيل الإعجاب", "إعجاب")
+                    finishTask(gen)
+                }
+                return
             }
         }
 
-        // الرد على شخص أو فتح محادثته
-        val replyPrefixes = listOf("رد على ", "كلم ", "راسل ", "افتح محادثه ")
-        for (p in replyPrefixes) {
-            if (norm.startsWith(p)) {
-                val person = stripOriginalPrefix(clause, p)
-                if (person.isNotEmpty()) return AgentStep.ReplyToPerson(person)
-            }
+        // إذا لم يوجد زر واضح، نمرّرها للذكاء الهجين إن وُجد مفتاح
+        if (VyronEventBus.geminiApiKey.isNotBlank() && VyronEventBus.aiMode != "local_only") {
+            runAiStep(gen, "سوي إعجاب", 0, mutableListOf())
+        } else {
+            report("لم أجد زر إعجاب على هذه الشاشة", "")
+            finishTask(gen)
+        }
+    }
+
+    /** حلقة الذكاء الهجين متعددة الخطوات (Skydive-style Observe -> Plan -> Act) */
+    private fun runAiStep(
+        gen: Int,
+        goal: String,
+        stepIndex: Int,
+        history: MutableList<String>
+    ) {
+        if (gen != taskGeneration.get()) return
+        if (stepIndex >= VyronEventBus.maxSteps) {
+            report("وصلت للحد الأقصى للخطوات (${VyronEventBus.maxSteps})", "انتهى الحد")
+            finishTask(gen)
+            return
         }
 
-        // البحث
-        val searchPrefixes = listOf("ابحث عن ", "بحث عن ", "ابحث ", "دور على ")
-        for (p in searchPrefixes) {
-            if (norm.startsWith(p)) {
-                val q = stripOriginalPrefix(clause, p)
-                if (q.isNotEmpty()) return AgentStep.Search(q)
+        val snapshot = VyronScreenCompressor.capture(rootInActiveWindow)
+
+        aiExecutor.execute {
+            if (gen != taskGeneration.get()) return@execute
+            val decision = VyronAiPlanner.planNextStep(this, goal, snapshot, history)
+
+            mainHandler.post {
+                if (gen != taskGeneration.get()) return@post
+                executeAiDecision(gen, goal, stepIndex, history, snapshot, decision)
             }
         }
+    }
 
-        // الكتابة الحرفية أمام المستخدم مع فتح الكيبورد
-        val writePrefixes = listOf("اكتب له رساله ", "اكتب لها رساله ", "اكتب رساله ", "اكتب له ", "اكتب لها ", "اكتب ", "سجل ")
+    private fun executeAiDecision(
+        gen: Int,
+        goal: String,
+        stepIndex: Int,
+        history: MutableList<String>,
+        snapshot: ScreenSnapshot,
+        decision: VyronAiDecision
+    ) {
+        if (decision.action == "error") {
+            report(decision.summary, "حدث خطأ")
+            finishTask(gen)
+            return
+        }
+
+        if (decision.summary.isNotEmpty()) {
+            VyronEventBus.emit(
+                type = "ai_step",
+                message = decision.summary,
+                tokens = decision.tokensUsed,
+                model = decision.modelUsed
+            )
+        }
+
+        when (decision.action) {
+            "done" -> {
+                speakBrief(decision.summary.ifEmpty { "تم" })
+                finishTask(gen)
+            }
+
+            "wait" -> {
+                history.add("wait")
+                mainHandler.postDelayed({
+                    runAiStep(gen, goal, stepIndex + 1, history)
+                }, 1200L)
+            }
+
+            "back" -> {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                history.add("back")
+                mainHandler.postDelayed({
+                    runAiStep(gen, goal, stepIndex + 1, history)
+                }, 850L)
+            }
+
+            "home" -> {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+                history.add("home")
+                mainHandler.postDelayed({
+                    runAiStep(gen, goal, stepIndex + 1, history)
+                }, 900L)
+            }
+
+            "open" -> {
+                val appName = decision.text.trim()
+                history.add("open:$appName")
+                openAppVisually(appName) {
+                    mainHandler.postDelayed({
+                        runAiStep(gen, goal, stepIndex + 1, history)
+                    }, 1500L)
+                }
+            }
+
+            "swipe" -> {
+                history.add("swipe:${decision.direction}")
+                performVisualSwipe(decision.direction) {
+                    mainHandler.postDelayed({
+                        runAiStep(gen, goal, stepIndex + 1, history)
+                    }, 900L)
+                }
+            }
+
+            "dtap" -> {
+                val dm = resources.displayMetrics
+                val x = dm.widthPixels * (decision.xPercent / 100f)
+                val y = dm.heightPixels * (decision.yPercent / 100f)
+                history.add("dtap")
+                VyronCursorOverlay.moveAndTap(this, x, y) {
+                    dispatchDoubleTap(x, y) {
+                        mainHandler.postDelayed({
+                            runAiStep(gen, goal, stepIndex + 1, history)
+                        }, 750L)
+                    }
+                }
+            }
+
+            "tap" -> {
+                val node = snapshot.nodes[decision.targetId]
+                if (node == null) {
+                    history.add("miss:${decision.targetId}")
+                    mainHandler.postDelayed({
+                        runAiStep(gen, goal, stepIndex + 1, history)
+                    }, 600L)
+                    return
+                }
+
+                // فحص درع الأمان قبل الأزرار الحساسة
+                if (VyronEventBus.riskGateEnabled && isSensitiveLabel(node.label)) {
+                    VyronEventBus.pendingSensitiveTarget = node.label
+                    pendingRiskRect = node.rect
+                    pendingRiskGoal = goal
+                    pendingRiskHistory = history.toMutableList()
+                    VyronCursorOverlay.moveAndTap(
+                        context = this,
+                        x = node.rect.exactCenterX(),
+                        y = node.rect.exactCenterY(),
+                        isRiskWarning = true
+                    ) {
+                        report("درع الأمان: هل تؤكد «${node.label}»؟ قل (تأكيد) أو (إلغاء)", "تأكيد ${node.label}؟")
+                        VyronEventBus.setExecuting(false)
+                    }
+                    return
+                }
+
+                history.add("tap:${node.label.take(16)}")
+                VyronCursorOverlay.moveAndTap(this, node.rect.exactCenterX(), node.rect.exactCenterY()) {
+                    dispatchPhysicalTap(node.rect.exactCenterX(), node.rect.exactCenterY())
+                    mainHandler.postDelayed({
+                        runAiStep(gen, goal, stepIndex + 1, history)
+                    }, 1050L)
+                }
+            }
+
+            "type" -> {
+                val node = snapshot.nodes[decision.targetId]
+                val targetRect = node?.rect ?: findEditableNode(rootInActiveWindow)?.let {
+                    val r = Rect()
+                    it.getBoundsInScreen(r)
+                    r
+                }
+
+                if (targetRect == null) {
+                    history.add("no_input")
+                    mainHandler.postDelayed({
+                        runAiStep(gen, goal, stepIndex + 1, history)
+                    }, 700L)
+                    return
+                }
+
+                history.add("type:${decision.text.take(18)}")
+                typeVisuallyAtRect(targetRect, decision.text, decision.submit) {
+                    mainHandler.postDelayed({
+                        runAiStep(gen, goal, stepIndex + 1, history)
+                    }, if (decision.submit) 1400L else 900L)
+                }
+            }
+
+            else -> {
+                finishTask(gen)
+            }
+        }
+    }
+
+    /** مسار احتياطي محلي عند العمل بدون مفتاح Gemini */
+    private fun runLocalFallback(gen: Int, original: String, norm: String) {
+        val root = rootInActiveWindow
+        val writePrefixes = listOf("اكتب له ", "اكتب تعليق ", "اكتب ", "سجل ")
         for (p in writePrefixes) {
             if (norm.startsWith(p)) {
-                val text = stripOriginalPrefix(clause, p)
-                if (text.isNotEmpty()) return AgentStep.TypeText(text, submit = false)
-            }
-        }
-
-        // إرسال
-        if (norm == "ارسل" || norm == "ارسلها" || norm == "ارسال" || norm == "ارسل الرساله") {
-            return AgentStep.TapTarget("إرسال", bypassRisk = bypassRisk)
-        }
-
-        // فتح تطبيق أو الدخول لعنصر داخل الشاشة
-        val openPrefixes = listOf("افتح لي ", "افتح ", "شغل ", "ادخل لي على ", "ادخل على ", "ادخل ", "روح على ", "روح ")
-        for (p in openPrefixes) {
-            if (norm.startsWith(p)) {
-                val target = stripOriginalPrefix(clause, p)
-                if (target.isEmpty()) return null
-                // إذا كان الاسم مطابقاً لتطبيق معروف أو مثبت نعامله كفتح تطبيق (بالنقر على أيقونته إن وُجدت)
-                if (findPackageForApp(target) != null && !isLikelyInAppSection(target)) {
-                    return AgentStep.OpenApp(target)
+                val txt = stripOriginalPrefix(original, p)
+                val editable = findEditableNode(root)
+                if (editable != null) {
+                    val r = Rect()
+                    editable.getBoundsInScreen(r)
+                    typeVisuallyAtRect(r, txt, submit = false) { finishTask(gen) }
+                    return
                 }
-                return AgentStep.TapTarget(target, bypassRisk = bypassRisk)
             }
         }
 
-        // نقر صريح
-        val clickPrefixes = listOf("اضغط على ", "اضغط ", "انقر على ", "انقر ", "دوس على ", "دوس ")
-        for (p in clickPrefixes) {
-            if (norm.startsWith(p)) {
-                val target = stripOriginalPrefix(clause, p)
-                if (target.isNotEmpty()) return AgentStep.TapTarget(target, bypassRisk = bypassRisk)
+        if (root != null) {
+            val targetNode = findBestNodeByQueries(root, listOf(norm, original))
+            if (targetNode != null) {
+                val r = Rect()
+                targetNode.getBoundsInScreen(r)
+                VyronCursorOverlay.moveAndTap(this, r.exactCenterX(), r.exactCenterY()) {
+                    dispatchPhysicalTap(r.exactCenterX(), r.exactCenterY())
+                    report("ضغطت على: $original", "تم")
+                    finishTask(gen)
+                }
+                return
             }
         }
 
-        // افتراضي ذكي: نقر على عنصر ظاهر أو فتح تطبيق
-        return if (findPackageForApp(clause) != null) {
-            AgentStep.OpenApp(clause)
-        } else {
-            AgentStep.TapTarget(clause, bypassRisk = bypassRisk)
-        }
+        report("أضف مفتاح Gemini في الإعدادات لتنفيذ المهام المركّبة: «$original»", "أضف مفتاح الذكاء")
+        finishTask(gen)
     }
 
-    private fun isLikelyInAppSection(target: String): Boolean {
-        val n = normalizeArabic(target)
-        return uiSynonyms.keys.any { n.contains(it) }
-    }
-
-    private fun stripOriginalPrefix(original: String, normalizedPrefix: String): String {
-        val wordsToDrop = normalizedPrefix.trim().split(" ").size
-        val parts = original.trim().split(Regex("\\s+"))
-        return if (parts.size > wordsToDrop) {
-            parts.drop(wordsToDrop).joinToString(" ").trim()
-        } else {
-            ""
-        }
-    }
-
-    private fun startQueueExecution() {
-        VyronEventBus.setExecuting(true)
-        runNextStep()
-    }
-
-    private fun finishQueueExecution() {
-        VyronCursorOverlay.scheduleHide(1500L)
-        mainHandler.postDelayed({
-            VyronEventBus.setExecuting(false)
-        }, 600L)
-    }
-
-    private fun runNextStep() {
-        if (stepQueue.isEmpty()) {
-            finishQueueExecution()
-            return
-        }
-        val step = stepQueue.removeFirst()
-
-        when (step) {
-            is AgentStep.Wait -> {
-                mainHandler.postDelayed({ runNextStep() }, step.ms)
-            }
-            is AgentStep.GlobalNav -> {
-                VyronCursorOverlay.showStatus(this, step.label)
-                performGlobalAction(step.action)
-                report("نفّذت: ${step.label}", step.label)
-                mainHandler.postDelayed({ runNextStep() }, 650L)
-            }
-            is AgentStep.Swipe -> {
-                performVisualSwipe(step.direction) {
-                    mainHandler.postDelayed({ runNextStep() }, 550L)
-                }
-            }
-            is AgentStep.OpenApp -> {
-                openAppVisually(step.appName) {
-                    mainHandler.postDelayed({ runNextStep() }, 1100L)
-                }
-            }
-            is AgentStep.TapTarget -> {
-                tapElementVisually(step.target, step.bypassRisk) {
-                    mainHandler.postDelayed({ runNextStep() }, 700L)
-                }
-            }
-            is AgentStep.ReplyToPerson -> {
-                openPersonConversationVisually(step.personName) {
-                    mainHandler.postDelayed({ runNextStep() }, 850L)
-                }
-            }
-            is AgentStep.Search -> {
-                performVisualSearch(step.query) {
-                    mainHandler.postDelayed({ runNextStep() }, 1200L)
-                }
-            }
-            is AgentStep.OpenChannel -> {
-                // خطوة مركّبة: ابحث عن اسم القناة ثم انتظر النتائج واضغط عليها بالمؤشر
-                performVisualSearch(step.channelName) {
-                    VyronCursorOverlay.showStatus(this, "أبحث عن قناة ${step.channelName}...")
-                    mainHandler.postDelayed({
-                        tapSearchResultVisually(step.channelName) {
-                            mainHandler.postDelayed({ runNextStep() }, 900L)
-                        }
-                    }, 1800L)
-                }
-            }
-            is AgentStep.TypeText -> {
-                typeVisuallyWithKeyboard(step.text, step.submit) {
-                    mainHandler.postDelayed({ runNextStep() }, 500L)
-                }
-            }
-        }
-    }
-
-    /** فتح التطبيق بالنقر على أيقونته إن كانت ظاهرة على الشاشة، وإلا تشغيله بحالة مؤشر واضحة */
     private fun openAppVisually(appName: String, onDone: () -> Unit) {
         val root = rootInActiveWindow
-        val queries = buildExpandedQueries(appName)
+        val queries = buildAppQueries(appName)
 
-        // أولاً: هل أيقونة التطبيق ظاهرة على الشاشة الحالية (الشاشة الرئيسية أو الدرج)؟
         if (root != null) {
-            val iconNode = findBestNode(root, queries, excludeEditable = true)
+            val iconNode = findBestNodeByQueries(root, queries, excludeEditable = true)
             if (iconNode != null) {
                 val rect = Rect()
                 iconNode.getBoundsInScreen(rect)
                 if (!rect.isEmpty) {
-                    VyronCursorOverlay.moveAndTap(
-                        context = this,
-                        x = rect.exactCenterX(),
-                        y = rect.exactCenterY(),
-                        targetRect = rect,
-                        label = "أفتح $appName"
-                    ) {
+                    VyronCursorOverlay.moveAndTap(this, rect.exactCenterX(), rect.exactCenterY()) {
                         dispatchPhysicalTap(rect.exactCenterX(), rect.exactCenterY())
-                        report("فتحت $appName بالنقر على أيقونته", "فتحت $appName")
+                        report("فتحت $appName", "فتحت $appName")
                         onDone()
                     }
                     return
@@ -414,12 +548,10 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
             }
         }
 
-        // ثانياً: لم تكن الأيقونة ظاهرة، نفتح التطبيق مع إظهار المؤشر وهو يستعد للتفاعل داخله
         val pkg = findPackageForApp(appName)
         if (pkg != null) {
             val launch = packageManager.getLaunchIntentForPackage(pkg)
             if (launch != null) {
-                VyronCursorOverlay.showStatus(this, "أفتح $appName...")
                 launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 startActivity(launch)
                 report("فتحت $appName", "فتحت $appName")
@@ -431,138 +563,17 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
         onDone()
     }
 
-    /** البحث التفاعلي: المؤشر يضغط أيقونة البحث ← يضغط الخانة لفتح الكيبورد ← يكتب حرفاً بحرف ← ينفذ البحث */
-    private fun performVisualSearch(query: String, onDone: () -> Unit) {
-        val root = rootInActiveWindow
-        if (root == null) {
-            onDone()
-            return
-        }
-
-        // إذا كانت خانة الكتابة مفتوحة وظاهرة بالفعل
-        val editable = findEditableNode(root)
-        if (editable != null) {
-            typeVisuallyWithKeyboard(query, submit = true, onDone = onDone)
-            return
-        }
-
-        // البحث عن أيقونة البحث والضغط عليها فعلياً بالمؤشر
-        val searchNode = findBestNode(root, listOf("بحث", "ابحث", "search", "اكتشف"), excludeEditable = false)
-        if (searchNode != null) {
-            val rect = Rect()
-            searchNode.getBoundsInScreen(rect)
-            VyronCursorOverlay.moveAndTap(
-                context = this,
-                x = rect.exactCenterX(),
-                y = rect.exactCenterY(),
-                targetRect = rect,
-                label = "أضغط البحث"
-            ) {
-                dispatchPhysicalTap(rect.exactCenterX(), rect.exactCenterY())
-                mainHandler.postDelayed({
-                    typeVisuallyWithKeyboard(query, submit = true, onDone = onDone)
-                }, 750L)
-            }
-            return
-        }
-
-        report("لم أجد زر بحث على هذه الشاشة", "لا يوجد بحث")
-        onDone()
-    }
-
-    /** الدخول إلى نتيجة البحث المطابقة (مثل قناة يوتيوب أو حساب تيك توك) مع تجاهل خانة البحث نفسها */
-    private fun tapSearchResultVisually(targetName: String, onDone: () -> Unit) {
-        val root = rootInActiveWindow
-        if (root == null) {
-            onDone()
-            return
-        }
-        val queries = listOf(normalizeArabic(targetName), targetName.lowercase(Locale.ROOT))
-        val resultNode = findBestNode(root, queries, excludeEditable = true)
-        if (resultNode != null) {
-            val rect = Rect()
-            resultNode.getBoundsInScreen(rect)
-            VyronCursorOverlay.moveAndTap(
-                context = this,
-                x = rect.exactCenterX(),
-                y = rect.exactCenterY(),
-                targetRect = rect,
-                label = "أدخل على $targetName"
-            ) {
-                dispatchPhysicalTap(rect.exactCenterX(), rect.exactCenterY())
-                report("دخلت على $targetName", "دخلت على $targetName")
-                onDone()
-            }
-        } else {
-            report("لم أجد نتيجة مطابقة لـ «$targetName»", "لم أجدها")
-            onDone()
-        }
-    }
-
-    /** إيجاد شخص في قائمة المحادثات والضغط عليه بالمؤشر (أو البحث عنه إن لم يظهر) */
-    private fun openPersonConversationVisually(personName: String, onDone: () -> Unit) {
-        val root = rootInActiveWindow
-        if (root == null) {
-            onDone()
-            return
-        }
-        val node = findBestNode(root, listOf(normalizeArabic(personName), personName), excludeEditable = true)
-        if (node != null) {
-            val rect = Rect()
-            node.getBoundsInScreen(rect)
-            VyronCursorOverlay.moveAndTap(
-                context = this,
-                x = rect.exactCenterX(),
-                y = rect.exactCenterY(),
-                targetRect = rect,
-                label = "أفتح محادثة $personName"
-            ) {
-                dispatchPhysicalTap(rect.exactCenterX(), rect.exactCenterY())
-                report("فتحت محادثة $personName", "فتحت المحادثة")
-                onDone()
-            }
-        } else {
-            // إن لم يظهر الشخص، نبحث عنه ثم نضغط عليه
-            performVisualSearch(personName) {
-                mainHandler.postDelayed({
-                    tapSearchResultVisually(personName, onDone)
-                }, 1300L)
-            }
-        }
-    }
-
-    /** الكتابة البشرية: المؤشر يضغط خانة الكتابة ليفتح الكيبورد فعلياً ثم يكتب حرفاً بحرف أمام عينك */
-    private fun typeVisuallyWithKeyboard(text: String, submit: Boolean, onDone: () -> Unit) {
-        val root = rootInActiveWindow
-        if (root == null) {
-            onDone()
-            return
-        }
-        val editable = findEditableNode(root)
-        if (editable == null) {
-            report("لم أجد خانة كتابة على الشاشة", "لا توجد خانة")
-            onDone()
-            return
-        }
-
-        val rect = Rect()
-        editable.getBoundsInScreen(rect)
-
-        // 1. تحريك المؤشر إلى خانة الكتابة والضغط عليها بلمسة حقيقية ليفتح الكيبورد
-        VyronCursorOverlay.moveAndTap(
-            context = this,
-            x = rect.exactCenterX(),
-            y = rect.exactCenterY(),
-            targetRect = rect,
-            label = "أفتح الكيبورد..."
-        ) {
+    private fun typeVisuallyAtRect(
+        rect: Rect,
+        text: String,
+        submit: Boolean,
+        onDone: () -> Unit
+    ) {
+        VyronCursorOverlay.moveAndTap(this, rect.exactCenterX(), rect.exactCenterY()) {
             dispatchPhysicalTap(rect.exactCenterX(), rect.exactCenterY())
-            editable.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-
-            // 2. انتظار فتح الكيبورد ثم البدء بالكتابة حرفاً بحرف بسرعة بشرية
             mainHandler.postDelayed({
                 typeCharacterByCharacter(text, 1, submit, onDone)
-            }, 420L)
+            }, 430L)
         }
     }
 
@@ -572,28 +583,24 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
         submit: Boolean,
         onDone: () -> Unit
     ) {
-        val root = rootInActiveWindow
-        val field = root?.let { findEditableNode(it) }
+        val field = findEditableNode(rootInActiveWindow)
         if (field == null) {
             onDone()
             return
         }
 
-        val currentSlice = fullText.substring(0, charIndex.coerceAtMost(fullText.length))
+        val slice = fullText.substring(0, charIndex.coerceAtMost(fullText.length))
         val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, currentSlice)
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, slice)
         }
         field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        VyronCursorOverlay.updateTypingLabel("يكتب: $currentSlice")
 
         if (charIndex < fullText.length) {
-            // سرعة كتابة بشرية سلسة وسريعة (55ms لكل حرف)
-            val stepIncrement = if (fullText.length > 28) 2 else 1
+            val inc = if (fullText.length > 30) 2 else 1
             mainHandler.postDelayed({
-                typeCharacterByCharacter(fullText, charIndex + stepIncrement, submit, onDone)
-            }, 55L)
+                typeCharacterByCharacter(fullText, charIndex + inc, submit, onDone)
+            }, VyronEventBus.typingDelayMs())
         } else {
-            report("كتبت: $fullText", if (submit) "أبحث الآن" else "تمت الكتابة")
             if (submit) {
                 mainHandler.postDelayed({
                     var submitted = false
@@ -603,86 +610,20 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
                         )
                     }
                     if (!submitted) {
-                        // الضغط على زر البحث في الكيبورد (أسفل اليمين) كخطة بديلة
                         val dm = resources.displayMetrics
-                        val kbEnterX = dm.widthPixels * 0.90f
-                        val kbEnterY = dm.heightPixels * 0.91f
-                        VyronCursorOverlay.moveAndTap(
-                            context = this,
-                            x = kbEnterX,
-                            y = kbEnterY,
-                            targetRect = null,
-                            label = "تنفيذ البحث"
-                        ) {
-                            dispatchPhysicalTap(kbEnterX, kbEnterY)
+                        val kbX = dm.widthPixels * 0.90f
+                        val kbY = dm.heightPixels * 0.91f
+                        VyronCursorOverlay.moveAndTap(this, kbX, kbY) {
+                            dispatchPhysicalTap(kbX, kbY)
                             onDone()
                         }
                     } else {
                         onDone()
                     }
-                }, 300L)
+                }, 280L)
             } else {
                 onDone()
             }
-        }
-    }
-
-    /** النقر البشري على أي زر على الشاشة مع دعم درع الأمان بالحلقة الكهرمانية */
-    private fun tapElementVisually(rawTarget: String, bypassRisk: Boolean, onDone: () -> Unit) {
-        val root = rootInActiveWindow
-        if (root == null) {
-            onDone()
-            return
-        }
-
-        val queries = buildExpandedQueries(rawTarget)
-        val node = findBestNode(root, queries, excludeEditable = false)
-        if (node == null) {
-            report("لم أجد «$rawTarget» على الشاشة الحالية", "لم أجده")
-            onDone()
-            return
-        }
-
-        val rect = Rect()
-        node.getBoundsInScreen(rect)
-        if (rect.isEmpty) {
-            onDone()
-            return
-        }
-
-        // فحص درع الأمان قبل الضغط على الأزرار الحساسة
-        val normalizedTarget = normalizeArabic(rawTarget)
-        val isSensitive = sensitiveKeywords.any { normalizedTarget.contains(normalizeArabic(it)) }
-        if (VyronEventBus.riskGateEnabled && !bypassRisk && isSensitive) {
-            VyronEventBus.pendingSensitiveTarget = rawTarget
-            stepQueue.clear()
-            VyronCursorOverlay.moveAndTap(
-                context = this,
-                x = rect.exactCenterX(),
-                y = rect.exactCenterY(),
-                targetRect = rect,
-                label = "درع الأمان: قل (تأكيد) أو (إلغاء)",
-                isRiskWarning = true
-            ) {
-                report("توقّفت قبل «$rawTarget» — قل (تأكيد) للاستمرار", "تأكيد $rawTarget؟")
-                VyronEventBus.setExecuting(false)
-            }
-            return
-        }
-
-        VyronCursorOverlay.moveAndTap(
-            context = this,
-            x = rect.exactCenterX(),
-            y = rect.exactCenterY(),
-            targetRect = rect,
-            label = "أضغط $rawTarget"
-        ) {
-            val tapped = dispatchPhysicalTap(rect.exactCenterX(), rect.exactCenterY())
-            if (!tapped) {
-                fallbackAccessibilityClick(node)
-            }
-            report("ضغطت على: $rawTarget", "ضغطت $rawTarget")
-            onDone()
         }
     }
 
@@ -691,51 +632,62 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
         val w = dm.widthPixels.toFloat()
         val h = dm.heightPixels.toFloat()
 
-        val (sx, sy, ex, ey, label) = when (direction) {
-            "down" -> SwipeSpec(w * 0.5f, h * 0.72f, w * 0.5f, h * 0.26f, "أمرّر للأسفل")
-            "up" -> SwipeSpec(w * 0.5f, h * 0.28f, w * 0.5f, h * 0.74f, "أمرّر للأعلى")
-            "right" -> SwipeSpec(w * 0.2f, h * 0.5f, w * 0.82f, h * 0.5f, "أسحب لليمين")
-            else -> SwipeSpec(w * 0.82f, h * 0.5f, w * 0.2f, h * 0.5f, "أسحب لليسار")
+        val (sx, sy, ex, ey) = when (direction) {
+            "up" -> floatArrayOf(w * 0.5f, h * 0.74f, w * 0.5f, h * 0.22f)
+            "down" -> floatArrayOf(w * 0.5f, h * 0.26f, w * 0.5f, h * 0.76f)
+            "right" -> floatArrayOf(w * 0.18f, h * 0.5f, w * 0.82f, h * 0.5f)
+            else -> floatArrayOf(w * 0.82f, h * 0.5f, w * 0.18f, h * 0.5f)
         }
 
-        VyronCursorOverlay.animateSwipe(this, sx, sy, ex, ey, label)
+        VyronCursorOverlay.animateSwipe(this, sx, sy, ex, ey)
         val path = Path().apply {
             moveTo(sx, sy)
             lineTo(ex, ey)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 340L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 300L)
         dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
-        report(label, "")
-        onDone()
+        mainHandler.postDelayed(onDone, 360L)
     }
-
-    private data class SwipeSpec(
-        val sx: Float,
-        val sy: Float,
-        val ex: Float,
-        val ey: Float,
-        val label: String
-    )
 
     private fun dispatchPhysicalTap(x: Float, y: Float): Boolean {
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 75L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 70L)
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
-    private fun fallbackAccessibilityClick(node: AccessibilityNodeInfo): Boolean {
-        var cur: AccessibilityNodeInfo? = node
-        while (cur != null) {
-            if (cur.isClickable) return cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            cur = cur.parent
-        }
-        return false
+    private fun dispatchDoubleTap(x: Float, y: Float, onDone: () -> Unit) {
+        dispatchPhysicalTap(x, y)
+        mainHandler.postDelayed({
+            dispatchPhysicalTap(x, y)
+            onDone()
+        }, 105L)
     }
 
-    private fun buildExpandedQueries(raw: String): List<String> {
+    private fun finishTask(gen: Int) {
+        if (gen != taskGeneration.get()) return
+        VyronCursorOverlay.scheduleHide(850L)
+        mainHandler.postDelayed({
+            if (gen == taskGeneration.get()) {
+                VyronEventBus.setExecuting(false)
+            }
+        }, 450L)
+    }
+
+    private fun clearPendingRisk() {
+        VyronEventBus.pendingSensitiveTarget = null
+        pendingRiskRect = null
+        pendingRiskGoal = null
+        pendingRiskHistory.clear()
+    }
+
+    private fun isSensitiveLabel(label: String): Boolean {
+        val norm = normalizeArabic(label)
+        return sensitiveKeywords.any { norm.contains(normalizeArabic(it)) }
+    }
+
+    private fun buildAppQueries(raw: String): List<String> {
         val norm = normalizeArabic(raw)
         val list = mutableListOf(norm, raw.lowercase(Locale.ROOT))
-        uiSynonyms[norm]?.let { list.addAll(it) }
         appAliases[norm]?.let { list.addAll(it) }
         return list.distinct()
     }
@@ -743,7 +695,7 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
     private fun findPackageForApp(rawQuery: String): String? {
         val query = normalizeArabic(rawQuery)
         if (query.isEmpty()) return null
-        val aliasTerms = appAliases[query] ?: listOf(query, rawQuery.lowercase(Locale.ROOT))
+        val aliasTerms = buildAppQueries(rawQuery)
 
         val pm = packageManager
         val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
@@ -764,7 +716,8 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
         return null
     }
 
-    private fun findEditableNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+    private fun findEditableNode(root: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (root == null) return null
         val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         if (focused != null && focused.isEditable && focused.isVisibleToUser) return focused
 
@@ -780,35 +733,27 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
         return null
     }
 
-    private fun findBestNode(
+    private fun findBestNodeByQueries(
         root: AccessibilityNodeInfo,
         queries: List<String>,
-        excludeEditable: Boolean
+        excludeEditable: Boolean = false
     ): AccessibilityNodeInfo? {
-        var exactMatch: AccessibilityNodeInfo? = null
-        var partialMatch: AccessibilityNodeInfo? = null
         val normQueries = queries.map { normalizeArabic(it) }.filter { it.isNotEmpty() }
-
+        var partial: AccessibilityNodeInfo? = null
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
+
         while (queue.isNotEmpty()) {
             val node = queue.removeFirst()
             if (node.isVisibleToUser && (!excludeEditable || !node.isEditable)) {
-                val text = normalizeArabic(node.text?.toString() ?: "")
-                val desc = normalizeArabic(node.contentDescription?.toString() ?: "")
-                val rect = Rect()
-                node.getBoundsInScreen(rect)
-
-                if (!rect.isEmpty) {
-                    if (normQueries.any { q -> text == q || desc == q }) {
-                        exactMatch = node
-                        break
-                    }
-                    if (partialMatch == null && normQueries.any { q ->
-                            text.contains(q) || desc.contains(q)
-                        }
-                    ) {
-                        partialMatch = node
+                val t = normalizeArabic(node.text?.toString() ?: "")
+                val d = normalizeArabic(node.contentDescription?.toString() ?: "")
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (!r.isEmpty) {
+                    if (normQueries.any { q -> t == q || d == q }) return node
+                    if (partial == null && normQueries.any { q -> t.contains(q) || d.contains(q) }) {
+                        partial = node
                     }
                 }
             }
@@ -816,7 +761,13 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
                 node.getChild(i)?.let { queue.add(it) }
             }
         }
-        return exactMatch ?: partialMatch
+        return partial
+    }
+
+    private fun stripOriginalPrefix(original: String, normalizedPrefix: String): String {
+        val dropCount = normalizedPrefix.trim().split(" ").size
+        val parts = original.trim().split(Regex("\\s+"))
+        return if (parts.size > dropCount) parts.drop(dropCount).joinToString(" ").trim() else ""
     }
 
     private fun normalizeArabic(input: String): String {

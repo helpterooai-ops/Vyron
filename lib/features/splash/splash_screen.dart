@@ -19,58 +19,72 @@ class SplashScreen extends StatefulWidget {
 class _SplashScreenState extends State<SplashScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
-  late final Animation<double> _auraOpacity;
-  late final Animation<double> _logoScale;
-  late final Animation<double> _logoOpacity;
-  late final Animation<double> _sheenProgress;
-  late final Animation<double> _textOpacity;
-  late final Animation<Offset> _textSlide;
+  late final Animation<double> _ringScale;
+  late final Animation<double> _ringOpacity;
+  late final Animation<double> _emblemOpacity;
+  late final Animation<double> _emblemScale;
+  late final Animation<double> _titleOpacity;
+  late final Animation<Offset> _titleOffset;
+  late final Animation<double> _subtitleOpacity;
 
   @override
   void initState() {
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 2600),
+      duration: const Duration(milliseconds: 2200),
     );
 
-    _auraOpacity = CurvedAnimation(
-      parent: _controller,
-      curve: const Interval(0.0, 0.45, curve: Curves.easeOut),
-    );
-
-    _logoScale = Tween<double>(begin: 0.68, end: 1.0).animate(
+    _ringScale = Tween<double>(begin: 0.72, end: 1.08).animate(
       CurvedAnimation(
         parent: _controller,
-        curve: const Interval(0.12, 0.56, curve: Curves.easeOutBack),
+        curve: const Interval(0.0, 0.72, curve: Curves.easeOutCubic),
       ),
     );
 
-    _logoOpacity = CurvedAnimation(
+    _ringOpacity = TweenSequence<double>([
+      TweenSequenceItem(
+        tween: Tween<double>(begin: 0.0, end: 0.75)
+            .chain(CurveTween(curve: Curves.easeOut)),
+        weight: 45,
+      ),
+      TweenSequenceItem(
+        tween: Tween<double>(begin: 0.75, end: 0.25)
+            .chain(CurveTween(curve: Curves.easeInOut)),
+        weight: 55,
+      ),
+    ]).animate(_controller);
+
+    _emblemOpacity = CurvedAnimation(
       parent: _controller,
-      curve: const Interval(0.12, 0.46, curve: Curves.easeOut),
+      curve: const Interval(0.08, 0.45, curve: Curves.easeOut),
     );
 
-    _sheenProgress = Tween<double>(begin: -1.4, end: 1.8).animate(
+    _emblemScale = Tween<double>(begin: 0.86, end: 1.0).animate(
       CurvedAnimation(
         parent: _controller,
-        curve: const Interval(0.42, 0.88, curve: Curves.easeInOutCubic),
+        curve: const Interval(0.08, 0.54, curve: Curves.easeOutCubic),
       ),
     );
 
-    _textOpacity = CurvedAnimation(
+    _titleOpacity = CurvedAnimation(
       parent: _controller,
-      curve: const Interval(0.46, 0.82, curve: Curves.easeOut),
+      curve: const Interval(0.36, 0.72, curve: Curves.easeOut),
     );
 
-    _textSlide = Tween<Offset>(
-      begin: const Offset(0, 0.35),
+    _titleOffset = Tween<Offset>(
+      begin: const Offset(0, 0.28),
       end: Offset.zero,
     ).animate(
       CurvedAnimation(
         parent: _controller,
-        curve: const Interval(0.46, 0.84, curve: Curves.easeOutCubic),
+        curve: const Interval(0.36, 0.74, curve: Curves.easeOutCubic),
       ),
+    );
+
+    _subtitleOpacity = CurvedAnimation(
+      parent: _controller,
+      curve: const Interval(0.56, 0.92, curve: Curves.easeOut),
     );
 
     _controller.forward();
@@ -78,7 +92,7 @@ class _SplashScreenState extends State<SplashScreen>
   }
 
   Future<void> _boot() async {
-    await Future.delayed(const Duration(milliseconds: 3100));
+    await Future.delayed(const Duration(milliseconds: 2650));
     if (!mounted) return;
 
     final prefs = await SharedPreferences.getInstance();
@@ -99,7 +113,7 @@ class _SplashScreenState extends State<SplashScreen>
     if (!mounted) return;
     Navigator.of(context).pushReplacement(
       PageRouteBuilder(
-        transitionDuration: const Duration(milliseconds: 620),
+        transitionDuration: const Duration(milliseconds: 560),
         pageBuilder: (_, _, _) => target,
         transitionsBuilder: (_, anim, _, child) => FadeTransition(
           opacity: CurvedAnimation(parent: anim, curve: Curves.easeOut),
@@ -128,125 +142,79 @@ class _SplashScreenState extends State<SplashScreen>
               return Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      // هالة ضوئية تتسع بنعومة خلف الشعار
-                      Opacity(
-                        opacity: _auraOpacity.value,
-                        child: Transform.scale(
-                          scale: 0.78 + (_auraOpacity.value * 0.28),
-                          child: Container(
-                            width: 196,
-                            height: 196,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              gradient: RadialGradient(
-                                colors: [
-                                  p.accent.withAlpha(p.isDark ? 92 : 64),
-                                  p.accentSoft.withAlpha(p.isDark ? 32 : 24),
-                                  p.accent.withAlpha(0),
-                                ],
-                                stops: const [0.0, 0.55, 1.0],
+                  SizedBox(
+                    width: 176,
+                    height: 176,
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        // حلقة دائرية رفيعة تتنفس بهدوء خلف الشعار
+                        Opacity(
+                          opacity: _ringOpacity.value,
+                          child: Transform.scale(
+                            scale: _ringScale.value,
+                            child: Container(
+                              width: 146,
+                              height: 146,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: p.accent.withAlpha(p.isDark ? 95 : 70),
+                                  width: 1.2,
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                      // الشعار الزجاجي مع لمعة ضوء منزلقة
-                      Opacity(
-                        opacity: _logoOpacity.value,
-                        child: Transform.scale(
-                          scale: _logoScale.value,
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(36),
-                            child: Stack(
+                        // الشعار المركزي النقي
+                        Opacity(
+                          opacity: _emblemOpacity.value,
+                          child: Transform.scale(
+                            scale: _emblemScale.value,
+                            child: VyronGlass(
+                              width: 108,
+                              height: 108,
+                              radius: 32,
+                              blur: 30,
+                              tintColor: p.accent,
                               alignment: Alignment.center,
-                              children: [
-                                VyronGlass(
-                                  width: 120,
-                                  height: 120,
-                                  radius: 36,
-                                  blur: 32,
-                                  tintColor: p.accent,
-                                  alignment: Alignment.center,
-                                  child: VyronIcon(
-                                    VyronIcons.vyronMark,
-                                    size: 52,
-                                    color: p.accent,
-                                  ),
-                                ),
-                                // شريط اللمعة الضوئية المنزلقة فوق الزجاج
-                                IgnorePointer(
-                                  child: Transform.translate(
-                                    offset: Offset(_sheenProgress.value * 110, 0),
-                                    child: Transform.rotate(
-                                      angle: 0.45,
-                                      child: Container(
-                                        width: 44,
-                                        height: 180,
-                                        decoration: BoxDecoration(
-                                          gradient: LinearGradient(
-                                            colors: [
-                                              Colors.white.withAlpha(0),
-                                              Colors.white.withAlpha(
-                                                p.isDark ? 95 : 185,
-                                              ),
-                                              Colors.white.withAlpha(0),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
+                              child: VyronIcon(
+                                VyronIcons.vyronMark,
+                                size: 50,
+                                color: p.accent,
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                  const SizedBox(height: 28),
+                  const SizedBox(height: 22),
                   SlideTransition(
-                    position: _textSlide,
+                    position: _titleOffset,
                     child: Opacity(
-                      opacity: _textOpacity.value,
-                      child: Column(
-                        children: [
-                          Text(
-                            'ڤايرون',
-                            style: Theme.of(context)
-                                .textTheme
-                                .headlineMedium
-                                ?.copyWith(
-                                  fontWeight: FontWeight.w800,
-                                  letterSpacing: 0.6,
-                                ),
-                          ),
-                          const SizedBox(height: 8),
-                          VyronGlass(
-                            radius: 999,
-                            blur: 18,
-                            elevated: false,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 6,
+                      opacity: _titleOpacity.value,
+                      child: Text(
+                        'ڤايرون',
+                        style: Theme.of(context)
+                            .textTheme
+                            .headlineLarge
+                            ?.copyWith(
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.3,
                             ),
-                            child: Text(
-                              'VYRON AUTONOMOUS AGENT',
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .labelSmall
-                                  ?.copyWith(
-                                    color: p.accent,
-                                    letterSpacing: 2.1,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                            ),
-                          ),
-                        ],
                       ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Opacity(
+                    opacity: _subtitleOpacity.value,
+                    child: Text(
+                      'مساعدك الذكي للتحكم بالهاتف',
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                            color: p.textSecondary,
+                            fontWeight: FontWeight.w500,
+                          ),
                     ),
                   ),
                 ],

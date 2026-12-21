@@ -7,11 +7,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.PixelFormat
-import android.graphics.Rect
-import android.graphics.RectF
-import android.graphics.Typeface
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -25,7 +21,7 @@ object VyronCursorOverlay {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var activeWm: WindowManager? = null
-    private var canvasView: CursorCanvasView? = null
+    private var canvasView: GlassDotPointerView? = null
     private var hideRunnable: Runnable? = null
 
     fun ensureAttached(context: Context) {
@@ -44,7 +40,7 @@ object VyronCursorOverlay {
                 WindowManager.LayoutParams.TYPE_PHONE
             }
 
-            val view = CursorCanvasView(hostContext)
+            val view = GlassDotPointerView(hostContext)
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -85,8 +81,6 @@ object VyronCursorOverlay {
         context: Context,
         x: Float,
         y: Float,
-        targetRect: Rect?,
-        label: String,
         isRiskWarning: Boolean = false,
         onArrive: () -> Unit
     ) {
@@ -98,31 +92,13 @@ object VyronCursorOverlay {
                 onArrive()
                 return@post
             }
-            v.animateTo(
+            v.glideTo(
                 targetX = x,
                 targetY = y,
-                highlight = targetRect,
-                tag = label,
                 warning = isRiskWarning,
-                triggerRipple = !isRiskWarning,
+                pulseOnArrive = true,
                 onEnd = onArrive
             )
-        }
-    }
-
-    fun showStatus(context: Context, label: String, autoHideMs: Long = 1600L) {
-        ensureAttached(context)
-        mainHandler.post {
-            cancelPendingHide()
-            canvasView?.showTagOnly(label)
-            if (autoHideMs > 0) scheduleHide(autoHideMs)
-        }
-    }
-
-    fun updateTypingLabel(label: String) {
-        mainHandler.post {
-            cancelPendingHide()
-            canvasView?.updateTag(label)
         }
     }
 
@@ -131,23 +107,20 @@ object VyronCursorOverlay {
         startX: Float,
         startY: Float,
         endX: Float,
-        endY: Float,
-        label: String
+        endY: Float
     ) {
         ensureAttached(context)
         mainHandler.post {
             cancelPendingHide()
-            canvasView?.animateSwipePath(startX, startY, endX, endY, label)
-            scheduleHide(1200L)
+            canvasView?.animateSwipePath(startX, startY, endX, endY)
+            scheduleHide(750L)
         }
     }
 
-    fun scheduleHide(delayMs: Long = 1400L) {
+    fun scheduleHide(delayMs: Long = 900L) {
         mainHandler.post {
             cancelPendingHide()
-            val r = Runnable {
-                canvasView?.fadeOut()
-            }
+            val r = Runnable { canvasView?.fadeOut() }
             hideRunnable = r
             mainHandler.postDelayed(r, delayMs)
         }
@@ -158,70 +131,50 @@ object VyronCursorOverlay {
         hideRunnable = null
     }
 
-    private class CursorCanvasView(context: Context) : View(context) {
+    /** مؤشر دائري زجاجي صغير وأنيق بدون أي مربعات أو نصوص تشوّه الشاشة */
+    private class GlassDotPointerView(context: Context) : View(context) {
         private var cursorX = -1f
         private var cursorY = -1f
         private var visible = false
-        private var tagText = ""
         private var isWarning = false
-        private var highlightRect: RectF? = null
+        private var dotScale = 1f
         private var rippleRadius = 0f
         private var rippleAlpha = 0
+
         private var moveAnimator: ValueAnimator? = null
-        private var rippleAnimator: ValueAnimator? = null
+        private var pulseAnimator: ValueAnimator? = null
 
-        private val cursorFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val outerGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = Color.argb(242, 37, 99, 235)
         }
 
-        private val cursorBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val glassBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.argb(198, 248, 251, 255)
+        }
+
+        private val specularRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            color = Color.WHITE
-            strokeWidth = dp(2.2f)
-            strokeJoin = Paint.Join.ROUND
+            strokeWidth = dp(1.6f)
+            color = Color.argb(245, 255, 255, 255)
         }
 
-        private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val accentRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1.1f)
+        }
+
+        private val coreDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
         }
 
         private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = dp(2.8f)
-        }
-
-        private val boxFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-        }
-
-        private val boxStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = dp(2f)
-        }
-
-        private val pillBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = Color.argb(232, 15, 23, 42)
-        }
-
-        private val pillBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            color = Color.argb(175, 255, 255, 255)
-            strokeWidth = dp(1f)
-        }
-
-        private val tagTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = sp(12.5f)
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            strokeWidth = dp(2.0f)
         }
 
         private fun dp(v: Float): Float =
             TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics)
-
-        private fun sp(v: Float): Float =
-            TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
 
         private fun ensureInitialPosition() {
             if (cursorX < 0f || cursorY < 0f) {
@@ -230,67 +183,37 @@ object VyronCursorOverlay {
             }
         }
 
-        fun showTagOnly(label: String) {
-            ensureInitialPosition()
-            visible = true
-            alpha = 1f
-            tagText = label
-            isWarning = false
-            highlightRect = null
-            invalidate()
-        }
-
-        fun updateTag(label: String) {
-            visible = true
-            alpha = 1f
-            tagText = label
-            invalidate()
-        }
-
         fun fadeOut() {
-            animate().alpha(0f).setDuration(260).withEndAction {
+            animate().alpha(0f).setDuration(220).withEndAction {
                 visible = false
-                highlightRect = null
-                tagText = ""
                 invalidate()
             }.start()
         }
 
-        fun animateTo(
+        fun glideTo(
             targetX: Float,
             targetY: Float,
-            highlight: Rect?,
-            tag: String,
             warning: Boolean,
-            triggerRipple: Boolean,
+            pulseOnArrive: Boolean,
             onEnd: () -> Unit
         ) {
             ensureInitialPosition()
             moveAnimator?.cancel()
-            rippleAnimator?.cancel()
-
+            pulseAnimator?.cancel()
             animate().cancel()
+
             alpha = 1f
             visible = true
-            tagText = tag
             isWarning = warning
-            highlightRect = highlight?.let {
-                RectF(
-                    it.left.toFloat() - dp(3f),
-                    it.top.toFloat() - dp(3f),
-                    it.right.toFloat() + dp(3f),
-                    it.bottom.toFloat() + dp(3f)
-                )
-            }
+            dotScale = 1f
 
             val startX = cursorX
             val startY = cursorY
-            // نقطة تحكم منحنية لحركة طبيعية شبيهة بحركة اليد (Bézier)
-            val ctrlX = (startX + targetX) * 0.5f + dp(24f)
-            val ctrlY = minOf(startY, targetY) - dp(28f)
+            val ctrlX = (startX + targetX) * 0.5f + dp(18f)
+            val ctrlY = minOf(startY, targetY) - dp(18f)
 
             val anim = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 380L
+                duration = 310L
                 interpolator = PathInterpolator(0.22f, 1f, 0.36f, 1f)
                 addUpdateListener { va ->
                     val t = va.animatedValue as Float
@@ -303,7 +226,7 @@ object VyronCursorOverlay {
                     override fun onAnimationEnd(animation: Animator) {
                         cursorX = targetX
                         cursorY = targetY
-                        if (triggerRipple) playRipple()
+                        if (pulseOnArrive) playTapPulse()
                         invalidate()
                         onEnd()
                     }
@@ -313,26 +236,21 @@ object VyronCursorOverlay {
             anim.start()
         }
 
-        fun animateSwipePath(
-            startX: Float,
-            startY: Float,
-            endX: Float,
-            endY: Float,
-            label: String
-        ) {
+        fun animateSwipePath(startX: Float, startY: Float, endX: Float, endY: Float) {
             moveAnimator?.cancel()
+            pulseAnimator?.cancel()
             animate().cancel()
+
             alpha = 1f
             visible = true
             isWarning = false
-            highlightRect = null
-            tagText = label
+            dotScale = 0.92f
             cursorX = startX
             cursorY = startY
 
             val anim = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 360L
-                interpolator = PathInterpolator(0.25f, 0.8f, 0.25f, 1f)
+                duration = 290L
+                interpolator = PathInterpolator(0.25f, 0.85f, 0.25f, 1f)
                 addUpdateListener { va ->
                     val t = va.animatedValue as Float
                     cursorX = startX + (endX - startX) * t
@@ -344,95 +262,67 @@ object VyronCursorOverlay {
             anim.start()
         }
 
-        private fun playRipple() {
-            rippleAnimator?.cancel()
-            rippleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 420L
+        private fun playTapPulse() {
+            pulseAnimator?.cancel()
+            pulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 340L
                 addUpdateListener { va ->
                     val t = va.animatedValue as Float
-                    rippleRadius = dp(8f) + dp(34f) * t
-                    rippleAlpha = ((1f - t) * 230).toInt()
+                    dotScale = if (t < 0.35f) {
+                        1f - (t / 0.35f) * 0.18f
+                    } else {
+                        0.82f + ((t - 0.35f) / 0.65f) * 0.18f
+                    }
+                    rippleRadius = dp(11f) + dp(20f) * t
+                    rippleAlpha = ((1f - t) * 200).toInt()
                     invalidate()
                 }
             }
-            rippleAnimator?.start()
+            pulseAnimator?.start()
         }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             if (!visible) return
 
-            val primaryColor = if (isWarning) Color.parseColor("#F59E0B") else Color.parseColor("#2563EB")
-            cursorFillPaint.color = primaryColor
+            val accent = if (isWarning) Color.parseColor("#F59E0B") else Color.parseColor("#2563EB")
+            val radius = dp(11f) * dotScale
 
-            // 1. إطار تحديد العنصر المستهدف
-            highlightRect?.let { r ->
-                boxFillPaint.color = Color.argb(
-                    40,
-                    Color.red(primaryColor),
-                    Color.green(primaryColor),
-                    Color.blue(primaryColor)
-                )
-                boxStrokePaint.color = Color.argb(
-                    210,
-                    Color.red(primaryColor),
-                    Color.green(primaryColor),
-                    Color.blue(primaryColor)
-                )
-                canvas.drawRoundRect(r, dp(14f), dp(14f), boxFillPaint)
-                canvas.drawRoundRect(r, dp(14f), dp(14f), boxStrokePaint)
-            }
-
-            // 2. تموّج النقر عند الوصول للهدف
+            // تموّج دائري خفيف عند لحظة اللمس
             if (rippleAlpha > 0) {
                 ripplePaint.color = Color.argb(
                     rippleAlpha,
-                    Color.red(primaryColor),
-                    Color.green(primaryColor),
-                    Color.blue(primaryColor)
+                    Color.red(accent),
+                    Color.green(accent),
+                    Color.blue(accent)
                 )
                 canvas.drawCircle(cursorX, cursorY, rippleRadius, ripplePaint)
             }
 
-            // 3. هالة ناعمة تحت المؤشر
-            haloPaint.color = Color.argb(
-                52,
-                Color.red(primaryColor),
-                Color.green(primaryColor),
-                Color.blue(primaryColor)
+            // هالة زجاجية ناعمة
+            outerGlowPaint.color = Color.argb(
+                46,
+                Color.red(accent),
+                Color.green(accent),
+                Color.blue(accent)
             )
-            canvas.drawCircle(cursorX, cursorY, dp(16f), haloPaint)
+            canvas.drawCircle(cursorX, cursorY, radius + dp(4.5f), outerGlowPaint)
 
-            // 4. رسم سهم المؤشر الزجاجي
-            val pointer = Path().apply {
-                moveTo(cursorX, cursorY)
-                lineTo(cursorX, cursorY + dp(23f))
-                lineTo(cursorX + dp(6.5f), cursorY + dp(17.5f))
-                lineTo(cursorX + dp(15.5f), cursorY + dp(18f))
-                close()
-            }
-            canvas.drawPath(pointer, cursorFillPaint)
-            canvas.drawPath(pointer, cursorBorderPaint)
+            // جسم الدائرة الزجاجية الصغيرة
+            canvas.drawCircle(cursorX, cursorY, radius, glassBodyPaint)
+            canvas.drawCircle(cursorX, cursorY, radius, specularRimPaint)
 
-            // 5. كبسولة وصف الفعل بجانب المؤشر
-            if (tagText.isNotEmpty()) {
-                val textW = tagTextPaint.measureText(tagText)
-                val padH = dp(12f)
-                val pillW = textW + padH * 2
-                val pillH = dp(30f)
+            accentRimPaint.color = Color.argb(
+                145,
+                Color.red(accent),
+                Color.green(accent),
+                Color.blue(accent)
+            )
+            canvas.drawCircle(cursorX, cursorY, radius - dp(1.2f), accentRimPaint)
 
-                val screenW = width.toFloat().coerceAtLeast(1f)
-                val screenH = height.toFloat().coerceAtLeast(1f)
-                val left = (cursorX + dp(14f)).coerceIn(dp(12f), (screenW - pillW - dp(12f)).coerceAtLeast(dp(12f)))
-                val top = (cursorY + dp(24f)).coerceIn(dp(44f), (screenH - pillH - dp(24f)).coerceAtLeast(dp(44f)))
-
-                val pillRect = RectF(left, top, left + pillW, top + pillH)
-                canvas.drawRoundRect(pillRect, dp(999f), dp(999f), pillBgPaint)
-                canvas.drawRoundRect(pillRect, dp(999f), dp(999f), pillBorderPaint)
-
-                val textY = pillRect.centerY() - (tagTextPaint.descent() + tagTextPaint.ascent()) / 2f
-                canvas.drawText(tagText, left + padH, textY, tagTextPaint)
-            }
+            // نقطة ارتكاز مركزية دقيقة
+            coreDotPaint.color = accent
+            canvas.drawCircle(cursorX, cursorY, dp(3.4f) * dotScale, coreDotPaint)
         }
     }
 }
