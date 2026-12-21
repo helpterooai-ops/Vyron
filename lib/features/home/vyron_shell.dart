@@ -302,9 +302,11 @@ class _VyronShellState extends ConsumerState<VyronShell> {
   ) {
     final engineLabel = config.aiMode == 'local_only'
         ? 'الوضع المحلي السريع • 0 توكن'
-        : config.hasApiKey
-            ? 'الذكاء الهجين جاهز • ${config.activeModel}'
-            : 'أضف مفتاح Gemini من الإعدادات لتفعيل الذكاء الهجين';
+        : config.apiVerified
+            ? 'الذكاء الهجين متصل وجاهز للعمل'
+            : config.hasApiKey
+                ? 'المفتاح محفوظ — اضغط هنا لاختبار الاتصال'
+                : 'أضف مفتاح الذكاء من الإعدادات لتفعيل المهام المركّبة';
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(22, 14, 22, 128),
@@ -412,7 +414,7 @@ class _VyronShellState extends ConsumerState<VyronShell> {
               const SizedBox(height: 8),
               Text(
                 _agentActive
-                    ? 'تحدّث بأمرك مباشرة داخل أي تطبيق، أو اسحب نقطة التحكم لأي مكان على الشاشة.'
+                    ? 'تحدّث بأمرك مباشرة داخل أي تطبيق، وأثناء صوت الفيديو ابدأ بكلمة «ڤايرون».'
                     : 'اضغط زر التشغيل لتفعيل الاستماع المباشر وإظهار نقطة التحكم العائمة.',
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -438,12 +440,12 @@ class _VyronShellState extends ConsumerState<VyronShell> {
                 radius: 14,
                 blur: 14,
                 elevated: false,
-                tintColor: config.hasApiKey ? p.accent : null,
+                tintColor: config.apiVerified ? p.accent : null,
                 padding: const EdgeInsets.all(10),
                 child: VyronIcon(
                   VyronIcons.spark,
                   size: 18,
-                  color: config.hasApiKey ? p.accent : p.textMuted,
+                  color: config.apiVerified ? p.accent : p.textMuted,
                 ),
               ),
               const SizedBox(width: 12),
@@ -480,7 +482,7 @@ class _VyronShellState extends ConsumerState<VyronShell> {
 
         const SizedBox(height: 14),
 
-        // بطاقة الحالة الحية
+        // بطاقة آخر نشاط
         VyronGlass(
           radius: 28,
           blur: 26,

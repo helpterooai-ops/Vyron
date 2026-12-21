@@ -17,8 +17,10 @@ class SettingsTab extends ConsumerStatefulWidget {
 class _SettingsTabState extends ConsumerState<SettingsTab> {
   final _apiKeyController = TextEditingController();
   bool _obscureKey = true;
-  bool _savedFeedback = false;
+  bool _testing = false;
   bool _keyLoaded = false;
+  String? _statusMessage;
+  bool? _statusSuccess;
 
   @override
   void dispose() {
@@ -26,15 +28,23 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
     super.dispose();
   }
 
-  Future<void> _saveApiKey() async {
+  Future<void> _saveAndTestKey() async {
     FocusScope.of(context).unfocus();
-    await ref
+    setState(() {
+      _testing = true;
+      _statusMessage = null;
+      _statusSuccess = null;
+    });
+
+    final result = await ref
         .read(vyronConfigProvider.notifier)
-        .setGeminiApiKey(_apiKeyController.text);
+        .saveAndTestApiKey(_apiKeyController.text);
+
     if (!mounted) return;
-    setState(() => _savedFeedback = true);
-    Future.delayed(const Duration(seconds: 2), () {
-      if (mounted) setState(() => _savedFeedback = false);
+    setState(() {
+      _testing = false;
+      _statusSuccess = result.ok;
+      _statusMessage = result.message;
     });
   }
 
@@ -49,18 +59,24 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
       _keyLoaded = true;
     }
 
+    final statusBadgeText = config.apiVerified
+        ? 'متصل'
+        : config.hasApiKey
+            ? 'غير مُختبَر'
+            : 'غير مضاف';
+
     return ListView(
       padding: const EdgeInsets.fromLTRB(22, 18, 22, 128),
       children: [
         Text(
-          'الإعدادات والذكاء الهجين',
+          'الإعدادات',
           style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                 fontWeight: FontWeight.w800,
               ),
         ),
         const SizedBox(height: 6),
         Text(
-          'اربط مفتاح Gemini وتحكّم في سلوك الوكيل وتوفير استهلاك التوكن.',
+          'إدارة مفتاح الذكاء الهجين وتخصيص أسلوب التحكم والاستماع.',
           style: Theme.of(context)
               .textTheme
               .bodySmall
@@ -69,7 +85,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
 
         const SizedBox(height: 20),
 
-        // 1) بطاقة مفتاح Gemini وتسلسل النماذج التلقائي
+        // 1) بطاقة ربط الذكاء الهجين واختبار المفتاح
         VyronGlass(
           radius: 30,
           blur: 28,
@@ -96,7 +112,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
                       ),
                       const SizedBox(width: 10),
                       Text(
-                        'مفتاح Gemini API',
+                        'مفتاح الذكاء الهجين',
                         style: Theme.of(context)
                             .textTheme
                             .titleSmall
@@ -108,20 +124,29 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
                     radius: 999,
                     blur: 12,
                     elevated: false,
-                    tintColor: config.hasApiKey ? p.accent : null,
+                    tintColor: config.apiVerified ? p.accent : null,
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
+                      horizontal: 11,
                       vertical: 5,
                     ),
                     child: Text(
-                      config.hasApiKey ? 'مفعّل' : 'غير مضاف',
+                      statusBadgeText,
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color: config.hasApiKey ? p.accent : p.textMuted,
+                            color:
+                                config.apiVerified ? p.accent : p.textMuted,
                             fontWeight: FontWeight.w800,
                           ),
                     ),
                   ),
                 ],
+              ),
+              const SizedBox(height: 10),
+              Text(
+                'يدعم مفاتيح Google الجديدة والقديمة مع اختيار تلقائي صامت لأقل النماذج استهلاكاً.',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: p.textSecondary,
+                      height: 1.5,
+                    ),
               ),
               const SizedBox(height: 14),
               Container(
@@ -142,7 +167,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
                         textDirection: TextDirection.ltr,
                         style: Theme.of(context).textTheme.bodySmall,
                         decoration: InputDecoration(
-                          hintText: 'AIzaSy...',
+                          hintText: 'ألصق مفتاح API هنا...',
                           hintStyle: TextStyle(color: p.textMuted),
                           border: InputBorder.none,
                         ),
@@ -167,43 +192,41 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
                 width: double.infinity,
                 primary: true,
                 padding: const EdgeInsets.symmetric(vertical: 13),
-                onTap: _saveApiKey,
+                onTap: _testing ? null : _saveAndTestKey,
                 child: Text(
-                  _savedFeedback ? 'تم الحفظ والمزامنة بنجاح' : 'حفظ مفتاح الذكاء',
+                  _testing
+                      ? 'جاري فحص الاتصال...'
+                      : 'حفظ واختبار الاتصال',
                 ),
               ),
+              if (_statusMessage != null) ...[
+                const SizedBox(height: 12),
+                VyronGlass(
+                  radius: 18,
+                  blur: 14,
+                  elevated: false,
+                  tintColor: _statusSuccess == true
+                      ? p.accent
+                      : const Color(0xFFDC2626),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  child: Text(
+                    _statusMessage!,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: _statusSuccess == true
+                              ? p.accent
+                              : const Color(0xFFDC2626),
+                          fontWeight: FontWeight.w700,
+                          height: 1.45,
+                        ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 16),
               Divider(color: p.borderSubtle, height: 1),
               const SizedBox(height: 14),
-              Text(
-                'تسلسل النماذج التلقائي (الأقل تكلفة أولاً)',
-                style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'ينتقل تلقائياً للنموذج التالي فور امتلاء حصة الدقيقة المجانية بدون توقف.',
-                style: Theme.of(context)
-                    .textTheme
-                    .bodySmall
-                    ?.copyWith(color: p.textSecondary),
-              ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (var i = 0; i < VyronConfigState.modelCascade.length; i++)
-                    _ModelBadge(
-                      rank: i + 1,
-                      name: VyronConfigState.modelCascade[i],
-                      active: config.activeModel ==
-                          VyronConfigState.modelCascade[i],
-                    ),
-                ],
-              ),
-              const SizedBox(height: 16),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
@@ -211,7 +234,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'الاستهلاك التراكمي للذكاء',
+                        'الاستهلاك التراكمي',
                         style: Theme.of(context)
                             .textTheme
                             .labelMedium
@@ -244,7 +267,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
 
         const SizedBox(height: 16),
 
-        // 2) بطاقة تخصيص الذكاء الهجين وسرعة التفاعل
+        // 2) بطاقة تخصيص الذكاء الهجين وسرعة الأداء
         VyronGlass(
           radius: 30,
           blur: 26,
@@ -253,7 +276,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'تخصيص الأداء والسرعة',
+                'تخصيص الأداء',
                 style: Theme.of(context).textTheme.titleSmall?.copyWith(
                       fontWeight: FontWeight.w800,
                     ),
@@ -296,7 +319,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
               ),
               const SizedBox(height: 16),
               Text(
-                'أقصى عدد خطوات للمهمة الواحدة',
+                'أقصى خطوات لكل مهمة',
                 style: Theme.of(context)
                     .textTheme
                     .labelMedium
@@ -305,7 +328,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
               const SizedBox(height: 8),
               Row(
                 children: [
-                  for (final steps in const [5, 8, 10, 14]) ...[
+                  for (final steps in const [6, 10, 14, 18]) ...[
                     _ChoiceChip(
                       label: '$steps خطوات',
                       selected: config.maxSteps == steps,
@@ -313,7 +336,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
                           .read(vyronConfigProvider.notifier)
                           .setMaxSteps(steps),
                     ),
-                    if (steps != 14) const SizedBox(width: 6),
+                    if (steps != 18) const SizedBox(width: 6),
                   ],
                 ],
               ),
@@ -359,13 +382,31 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
 
         const SizedBox(height: 16),
 
-        // 3) إعدادات الصوت والأمان والمظهر
+        // 3) إعدادات السلوك البشري وحماية الصوت والأمان
         VyronGlass(
           radius: 30,
           blur: 26,
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
           child: Column(
             children: [
+              _SettingSwitchRow(
+                title: 'فتح التطبيقات بالبحث البشري',
+                subtitle: 'الخروج والبحث عن التطبيق في القائمة والضغط عليه بالمؤشر',
+                value: config.humanAppLaunch,
+                onChanged: (v) => ref
+                    .read(vyronConfigProvider.notifier)
+                    .setHumanAppLaunch(v),
+              ),
+              Divider(color: p.borderSubtle, height: 1),
+              _SettingSwitchRow(
+                title: 'حماية صوت الوسائط',
+                subtitle: 'تجاهل صوت تيك توك ويوتيوب ما لم تبدأ الأمر بكلمة «ڤايرون»',
+                value: config.mediaProtection,
+                onChanged: (v) => ref
+                    .read(vyronConfigProvider.notifier)
+                    .setMediaProtection(v),
+              ),
+              Divider(color: p.borderSubtle, height: 1),
               _SettingSwitchRow(
                 title: 'الاستماع التلقائي المستمر',
                 subtitle: 'استقبال أوامرك مباشرة بدون لمس نقطة التحكم',
@@ -421,38 +462,6 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
           child: const Text('فحص الصلاحيات'),
         ),
       ],
-    );
-  }
-}
-
-class _ModelBadge extends StatelessWidget {
-  final int rank;
-  final String name;
-  final bool active;
-
-  const _ModelBadge({
-    required this.rank,
-    required this.name,
-    required this.active,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final p = VyronPalette.of(context);
-    return VyronGlass(
-      radius: 999,
-      blur: 14,
-      elevated: false,
-      tintColor: active ? p.accent : null,
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-      child: Text(
-        '$rank. $name',
-        textDirection: TextDirection.ltr,
-        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-              color: active ? p.accent : p.textSecondary,
-              fontWeight: active ? FontWeight.w800 : FontWeight.w600,
-            ),
-      ),
     );
   }
 }

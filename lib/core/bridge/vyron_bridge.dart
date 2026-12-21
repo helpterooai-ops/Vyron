@@ -62,6 +62,18 @@ class VyronAiStats {
   });
 }
 
+class VyronApiTestResult {
+  final bool ok;
+  final String message;
+  final String model;
+
+  const VyronApiTestResult({
+    required this.ok,
+    required this.message,
+    this.model = '',
+  });
+}
+
 class VyronBridge {
   static const MethodChannel _method = MethodChannel('com.vyron/agent');
   static const EventChannel _event = EventChannel('com.vyron/events');
@@ -158,12 +170,37 @@ class VyronBridge {
     } catch (_) {}
   }
 
+  static Future<VyronApiTestResult> testApiKey(String apiKey) async {
+    if (kIsWeb) {
+      return const VyronApiTestResult(
+        ok: true,
+        message: 'وضع المعاينة: تم حفظ المفتاح محلياً',
+      );
+    }
+    try {
+      final raw = await _method.invokeMethod('testApiKey', {
+        'apiKey': apiKey.trim(),
+      });
+      final map = raw is Map ? raw : null;
+      return VyronApiTestResult(
+        ok: map?['ok'] == true,
+        message: map?['message']?.toString() ?? 'تعذّر التحقق من المفتاح',
+        model: map?['model']?.toString() ?? '',
+      );
+    } catch (_) {
+      return const VyronApiTestResult(
+        ok: false,
+        message: 'تعذّر الاتصال بخدمة التحقق',
+      );
+    }
+  }
+
   static Future<VyronAiStats> getAiStats() async {
     if (kIsWeb) {
       return const VyronAiStats(
         totalTokens: 0,
         totalCalls: 0,
-        activeModel: 'gemini-2.5-flash-lite',
+        activeModel: '',
       );
     }
     try {
@@ -172,14 +209,13 @@ class VyronBridge {
       return VyronAiStats(
         totalTokens: (map?['tokens'] as num?)?.toInt() ?? 0,
         totalCalls: (map?['calls'] as num?)?.toInt() ?? 0,
-        activeModel:
-            map?['activeModel']?.toString() ?? 'gemini-2.5-flash-lite',
+        activeModel: map?['activeModel']?.toString() ?? '',
       );
     } catch (_) {
       return const VyronAiStats(
         totalTokens: 0,
         totalCalls: 0,
-        activeModel: 'gemini-2.5-flash-lite',
+        activeModel: '',
       );
     }
   }

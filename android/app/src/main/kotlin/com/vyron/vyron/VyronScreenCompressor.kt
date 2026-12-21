@@ -1,11 +1,13 @@
 package com.vyron.vyron
 
 import android.graphics.Rect
+import android.os.Build
 import android.view.accessibility.AccessibilityNodeInfo
 
 data class CompressedNode(
     val id: Int,
     val type: String, // I = input, B = clickable button/item, T = context text
+    val zone: String, // t = top, m = middle, b = bottom
     val label: String,
     val rect: Rect,
     val isEditable: Boolean,
@@ -20,11 +22,11 @@ data class ScreenSnapshot(
 
 object VyronScreenCompressor {
 
-    private const val MAX_INTERACTIVE = 32
+    private const val MAX_INTERACTIVE = 34
     private const val MAX_TEXT_CONTEXT = 8
     private const val MAX_LABEL_LEN = 42
 
-    fun capture(root: AccessibilityNodeInfo?): ScreenSnapshot {
+    fun capture(root: AccessibilityNodeInfo?, screenHeight: Int = 2200): ScreenSnapshot {
         if (root == null) {
             return ScreenSnapshot("unknown", "App:unknown\nEMPTY", emptyMap())
         }
@@ -37,12 +39,12 @@ object VyronScreenCompressor {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         var nextId = 1
+        val safeH = screenHeight.coerceAtLeast(1)
 
         while (queue.isNotEmpty() && (interactive.size < MAX_INTERACTIVE || contextTexts.size < MAX_TEXT_CONTEXT)) {
             val node = queue.removeFirst()
             if (!node.isVisibleToUser) continue
 
-            // تجاهل نوافذ ڤايرون نفسها
             val nodePkg = node.packageName?.toString() ?: ""
             if (nodePkg == "com.vyron.vyron") continue
 
@@ -52,7 +54,7 @@ object VyronScreenCompressor {
 
             val text = node.text?.toString()?.trim()?.replace("\n", " ") ?: ""
             val desc = node.contentDescription?.toString()?.trim()?.replace("\n", " ") ?: ""
-            val hint = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 node.hintText?.toString()?.trim()?.replace("\n", " ") ?: ""
             } else {
                 ""
@@ -74,10 +76,16 @@ object VyronScreenCompressor {
                     rawLabel
                 }
 
-                val dedupKey = "${shortLabel}_${rect.centerX() / 32}_${rect.centerY() / 32}"
+                val dedupKey = "${shortLabel}_${rect.centerX() / 28}_${rect.centerY() / 28}"
                 if (seenKeys.add(dedupKey)) {
                     val isEdit = node.isEditable
                     val isClick = node.isClickable || isParentClickable(node)
+                    val yRatio = rect.centerY().toFloat() / safeH.toFloat()
+                    val zone = when {
+                        yRatio < 0.25f -> "t"
+                        yRatio > 0.78f -> "b"
+                        else -> "m"
+                    }
 
                     if ((isEdit || isClick) && interactive.size < MAX_INTERACTIVE) {
                         val type = if (isEdit) "I" else "B"
@@ -85,6 +93,7 @@ object VyronScreenCompressor {
                             CompressedNode(
                                 id = nextId++,
                                 type = type,
+                                zone = zone,
                                 label = shortLabel,
                                 rect = rect,
                                 isEditable = isEdit,
@@ -96,6 +105,7 @@ object VyronScreenCompressor {
                             CompressedNode(
                                 id = nextId++,
                                 type = "T",
+                                zone = zone,
                                 label = shortLabel,
                                 rect = rect,
                                 isEditable = false,
@@ -113,7 +123,7 @@ object VyronScreenCompressor {
 
         val all = interactive + contextTexts
         val map = LinkedHashMap<Int, CompressedNode>(all.size)
-        val sb = StringBuilder(512)
+        val sb = StringBuilder(560)
         sb.append("App:").append(shortAppName(pkg)).append('\n')
 
         for (item in all) {
@@ -121,6 +131,8 @@ object VyronScreenCompressor {
             sb.append(item.id)
                 .append('|')
                 .append(item.type)
+                .append('|')
+                .append(item.zone)
                 .append('|')
                 .append(item.label)
                 .append('\n')
@@ -147,11 +159,13 @@ object VyronScreenCompressor {
             lower.contains("comment") -> "تعليقات"
             lower.contains("digg") || lower.contains("like") -> "إعجاب"
             lower.contains("share") -> "مشاركة"
-            lower.contains("search") || lower.contains("url_bar") -> "بحث"
+            lower.contains("url_bar") || lower.contains("search_box") -> "شريط البحث"
+            lower.contains("search") -> "بحث"
             lower.contains("send") || lower.contains("post") -> "إرسال"
             lower.contains("inbox") || lower.contains("message") -> "الرسائل"
             lower.contains("profile") -> "الملف الشخصي"
             lower.contains("follow") -> "متابعة"
+            lower.contains("entry") -> "حقل كتابة"
             else -> part.take(18)
         }
     }
@@ -166,6 +180,7 @@ object VyronScreenCompressor {
             lower.contains("instagram") -> "instagram"
             lower.contains("telegram") -> "telegram"
             lower.contains("settings") -> "settings"
+            lower.contains("launcher") || lower.contains("trebuchet") -> "home_launcher"
             else -> pkg.substringAfterLast('.')
         }
     }

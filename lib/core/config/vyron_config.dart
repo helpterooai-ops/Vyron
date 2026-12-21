@@ -37,7 +37,8 @@ class VoiceRoutine {
       };
 
   factory VoiceRoutine.fromMap(Map<String, dynamic> map) => VoiceRoutine(
-        id: map['id']?.toString() ?? DateTime.now().millisecondsSinceEpoch.toString(),
+        id: map['id']?.toString() ??
+            DateTime.now().millisecondsSinceEpoch.toString(),
         trigger: map['trigger']?.toString() ?? '',
         instruction: map['instruction']?.toString() ?? '',
         enabled: map['enabled'] != false,
@@ -60,9 +61,12 @@ class AgentLogEntry {
 
 class VyronConfigState {
   final String geminiApiKey;
+  final bool apiVerified;
   final String aiMode; // 'hybrid' | 'ai_only' | 'local_only'
   final int maxSteps;
   final String typingSpeed; // 'normal' | 'fast' | 'ultra'
+  final bool humanAppLaunch;
+  final bool mediaProtection;
   final bool riskGate;
   final bool whisperMode;
   final bool autoListen;
@@ -74,13 +78,16 @@ class VyronConfigState {
 
   const VyronConfigState({
     this.geminiApiKey = '',
+    this.apiVerified = false,
     this.aiMode = 'hybrid',
     this.maxSteps = 10,
     this.typingSpeed = 'fast',
+    this.humanAppLaunch = true,
+    this.mediaProtection = true,
     this.riskGate = true,
     this.whisperMode = true,
     this.autoListen = true,
-    this.activeModel = 'gemini-2.5-flash-lite',
+    this.activeModel = '',
     this.totalTokens = 0,
     this.totalCalls = 0,
     this.routines = const [],
@@ -89,18 +96,13 @@ class VyronConfigState {
 
   bool get hasApiKey => geminiApiKey.trim().isNotEmpty;
 
-  static const List<String> modelCascade = [
-    'gemini-2.5-flash-lite',
-    'gemini-2.5-flash',
-    'gemini-2.0-flash-lite',
-    'gemini-2.0-flash',
-  ];
-
   Map<String, dynamic> toNativePayload() => {
         'apiKey': geminiApiKey.trim(),
         'aiMode': aiMode,
         'maxSteps': maxSteps,
         'typingSpeed': typingSpeed,
+        'humanAppLaunch': humanAppLaunch,
+        'mediaProtection': mediaProtection,
         'riskGate': riskGate,
         'whisperMode': whisperMode,
         'autoListen': autoListen,
@@ -117,9 +119,12 @@ class VyronConfigState {
 
   VyronConfigState copyWith({
     String? geminiApiKey,
+    bool? apiVerified,
     String? aiMode,
     int? maxSteps,
     String? typingSpeed,
+    bool? humanAppLaunch,
+    bool? mediaProtection,
     bool? riskGate,
     bool? whisperMode,
     bool? autoListen,
@@ -131,9 +136,12 @@ class VyronConfigState {
   }) {
     return VyronConfigState(
       geminiApiKey: geminiApiKey ?? this.geminiApiKey,
+      apiVerified: apiVerified ?? this.apiVerified,
       aiMode: aiMode ?? this.aiMode,
       maxSteps: maxSteps ?? this.maxSteps,
       typingSpeed: typingSpeed ?? this.typingSpeed,
+      humanAppLaunch: humanAppLaunch ?? this.humanAppLaunch,
+      mediaProtection: mediaProtection ?? this.mediaProtection,
       riskGate: riskGate ?? this.riskGate,
       whisperMode: whisperMode ?? this.whisperMode,
       autoListen: autoListen ?? this.autoListen,
@@ -148,9 +156,12 @@ class VyronConfigState {
 
 class VyronConfigNotifier extends Notifier<VyronConfigState> {
   static const _kApiKey = 'vyron_gemini_api_key';
+  static const _kApiVerified = 'vyron_api_verified';
   static const _kAiMode = 'vyron_ai_mode';
   static const _kMaxSteps = 'vyron_max_steps';
   static const _kTypingSpeed = 'vyron_typing_speed';
+  static const _kHumanLaunch = 'vyron_human_app_launch';
+  static const _kMediaProtection = 'vyron_media_protection';
   static const _kRiskGate = 'vyron_risk_gate';
   static const _kWhisper = 'vyron_whisper_mode';
   static const _kAutoListen = 'vyron_auto_listen';
@@ -205,9 +216,12 @@ class VyronConfigNotifier extends Notifier<VyronConfigState> {
 
     state = state.copyWith(
       geminiApiKey: prefs.getString(_kApiKey) ?? '',
+      apiVerified: prefs.getBool(_kApiVerified) ?? false,
       aiMode: prefs.getString(_kAiMode) ?? 'hybrid',
       maxSteps: prefs.getInt(_kMaxSteps) ?? 10,
       typingSpeed: prefs.getString(_kTypingSpeed) ?? 'fast',
+      humanAppLaunch: prefs.getBool(_kHumanLaunch) ?? true,
+      mediaProtection: prefs.getBool(_kMediaProtection) ?? true,
       riskGate: prefs.getBool(_kRiskGate) ?? true,
       whisperMode: prefs.getBool(_kWhisper) ?? true,
       autoListen: prefs.getBool(_kAutoListen) ?? true,
@@ -223,9 +237,12 @@ class VyronConfigNotifier extends Notifier<VyronConfigState> {
   Future<void> _persistAndSync() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kApiKey, state.geminiApiKey);
+    await prefs.setBool(_kApiVerified, state.apiVerified);
     await prefs.setString(_kAiMode, state.aiMode);
     await prefs.setInt(_kMaxSteps, state.maxSteps);
     await prefs.setString(_kTypingSpeed, state.typingSpeed);
+    await prefs.setBool(_kHumanLaunch, state.humanAppLaunch);
+    await prefs.setBool(_kMediaProtection, state.mediaProtection);
     await prefs.setBool(_kRiskGate, state.riskGate);
     await prefs.setBool(_kWhisper, state.whisperMode);
     await prefs.setBool(_kAutoListen, state.autoListen);
@@ -236,9 +253,29 @@ class VyronConfigNotifier extends Notifier<VyronConfigState> {
     await VyronBridge.updateConfig(state.toNativePayload());
   }
 
-  Future<void> setGeminiApiKey(String key) async {
-    state = state.copyWith(geminiApiKey: key.trim());
+  Future<VyronApiTestResult> saveAndTestApiKey(String key) async {
+    final trimmed = key.trim();
+    state = state.copyWith(geminiApiKey: trimmed, apiVerified: false);
     await _persistAndSync();
+
+    if (trimmed.isEmpty) {
+      return const VyronApiTestResult(
+        ok: false,
+        message: 'تم مسح المفتاح — يعمل ڤايرون بالوضع المحلي فقط',
+      );
+    }
+
+    final result = await VyronBridge.testApiKey(trimmed);
+    final stats = await VyronBridge.getAiStats();
+
+    state = state.copyWith(
+      apiVerified: result.ok,
+      activeModel: result.model.isNotEmpty ? result.model : stats.activeModel,
+      totalTokens: stats.totalTokens,
+      totalCalls: stats.totalCalls,
+    );
+    await _persistAndSync();
+    return result;
   }
 
   Future<void> setAiMode(String mode) async {
@@ -253,6 +290,16 @@ class VyronConfigNotifier extends Notifier<VyronConfigState> {
 
   Future<void> setTypingSpeed(String speed) async {
     state = state.copyWith(typingSpeed: speed);
+    await _persistAndSync();
+  }
+
+  Future<void> setHumanAppLaunch(bool value) async {
+    state = state.copyWith(humanAppLaunch: value);
+    await _persistAndSync();
+  }
+
+  Future<void> setMediaProtection(bool value) async {
+    state = state.copyWith(mediaProtection: value);
     await _persistAndSync();
   }
 
@@ -310,7 +357,7 @@ class VyronConfigNotifier extends Notifier<VyronConfigState> {
     if (event.message.isNotEmpty && event.type != 'service_state') {
       final entry = AgentLogEntry(
         message: event.message,
-        model: event.model.isNotEmpty ? event.model : 'محلي',
+        model: event.tokens > 0 ? 'ذكاء هجين' : 'محلي',
         tokens: event.tokens,
         timestamp: DateTime.now(),
       );
@@ -322,15 +369,6 @@ class VyronConfigNotifier extends Notifier<VyronConfigState> {
       totalTokens: nextTokens,
       totalCalls: nextCalls,
       logs: nextLogs,
-    );
-  }
-
-  Future<void> refreshAiStats() async {
-    final stats = await VyronBridge.getAiStats();
-    state = state.copyWith(
-      activeModel: stats.activeModel,
-      totalTokens: stats.totalTokens,
-      totalCalls: stats.totalCalls,
     );
   }
 

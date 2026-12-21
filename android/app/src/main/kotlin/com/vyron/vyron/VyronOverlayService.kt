@@ -13,6 +13,9 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -43,6 +46,8 @@ class VyronOverlayService : Service() {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private lateinit var audioManager: AudioManager
+    private var activeAudioFocusRequest: AudioFocusRequest? = null
 
     private var orbWm: WindowManager? = null
     private var orbView: VyronOrbView? = null
@@ -52,16 +57,23 @@ class VyronOverlayService : Service() {
     private var commandInput: EditText? = null
     private var micStatusDot: View? = null
 
-    // نُعيد استخدام نفس كائن SpeechRecognizer لتجنب تأخير التهيئة وقص الكلمة الأولى
     private var speechRecognizer: SpeechRecognizer? = null
     private var isListeningActive = false
     private var restartRunnable: Runnable? = null
 
-    // إنقاذ الكلام الجزئي حتى لا يضيع إذا أنهى النظام الجلسة مبكراً
     private var latestPartialText = ""
     private var latestPartialTime = 0L
 
-    private val wakeWords = listOf("فايرون", "فيرون", "يا فايرون", "يا فيرون")
+    // صيغ نطق كلمة النداء التي يلتقطها محرك الصوت العربي
+    private val wakeWords = listOf(
+        "يا فايرون", "يا فيرون", "يا بايرون",
+        "فايرون", "فيرون", "بايرون", "فايرن"
+    )
+
+    private val mediaAppKeywords = listOf(
+        "tiktok", "musically", "trill", "youtube", "instagram", "snapchat", "netflix", "twitch"
+    )
+
     private val commandPrefixes = listOf(
         "افتح", "شغل", "ادخل", "روح", "ابحث", "بحث", "دور",
         "اكتب", "سجل", "علق", "تعليق", "رد على", "كلم", "راسل",
@@ -74,6 +86,7 @@ class VyronOverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         VyronEventBus.loadPersisted(this)
         startForegroundSafe()
         showFloatingOrb()
@@ -121,12 +134,61 @@ class VyronOverlayService : Service() {
         VyronEventBus.onConfigUpdated = null
         cancelRestart()
         destroyRecognizer()
+        releaseTemporaryAudioFocus()
         removeTopBar()
         removeFloatingOrb()
         VyronCursorOverlay.detach()
         VyronEventBus.isOverlayRunning = false
         VyronEventBus.emit("service_state", "تم إيقاف ڤايرون", running = false)
         super.onDestroy()
+    }
+
+    /** كشف تشغيل وسائط/فيديو (تيك توك، يوتيوب، إلخ) لحماية الاستماع من صوت التطبيق */
+    private fun isMediaAudioActiveNow(): Boolean {
+        if (audioManager.isMusicActive) return true
+        val pkg = VyronAccessibilityService.instance?.currentForegroundPackage() ?: ""
+        return mediaAppKeywords.any { pkg.contains(it) } &&
+            audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) > 0
+    }
+
+    /** إيقاف أو خفض صوت تيك توك/يوتيوب مؤقتاً أثناء حديث المستخدم عبر الشريط العلوي */
+    private fun requestTemporaryAudioFocus() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                    .setAudioAttributes(attrs)
+                    .setAcceptsDelayedFocusGain(false)
+                    .setOnAudioFocusChangeListener { }
+                    .build()
+                activeAudioFocusRequest = req
+                audioManager.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+                )
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseTemporaryAudioFocus() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                activeAudioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+                activeAudioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.abandonAudioFocus(null)
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun startForegroundSafe() {
@@ -279,6 +341,9 @@ class VyronOverlayService : Service() {
         if (topBarContainer != null) return
         orbView?.visibility = View.GONE
 
+        // إيقاف صوت الفيديو مؤقتاً أثناء حديثك حتى يسمعك ڤايرون بوضوح تام
+        requestTemporaryAudioFocus()
+
         val (wm, winType) = resolveOverlayHost()
         val rootBackdrop = FrameLayout(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
@@ -397,6 +462,7 @@ class VyronOverlayService : Service() {
             topBarWm = wm
             topBarContainer = rootBackdrop
         } catch (_: Exception) {
+            releaseTemporaryAudioFocus()
             orbView?.visibility = View.VISIBLE
             return
         }
@@ -405,13 +471,16 @@ class VyronOverlayService : Service() {
         pill.alpha = 0f
         pill.animate().translationY(0f).alpha(1f).setDuration(240).start()
 
-        if (!isListeningActive && VyronEventBus.autoListenEnabled) {
-            scheduleRestart(60L)
+        // إعادة تشغيل جلسة استماع نظيفة فور إيقاف صوت الوسائط
+        pauseListening()
+        if (VyronEventBus.autoListenEnabled) {
+            scheduleRestart(80L)
         }
     }
 
     private fun closeTopCommandBar() {
         removeTopBar()
+        releaseTemporaryAudioFocus()
         orbView?.visibility = View.VISIBLE
     }
 
@@ -448,12 +517,17 @@ class VyronOverlayService : Service() {
         }, 120L)
     }
 
+    /**
+     * فلتر الأوامر الذكي مع حماية صوت الوسائط:
+     * - أثناء تشغيل فيديو في تيك توك/يوتيوب: يتجاهل كل صوت الفيديو ولا يستجيب إلا لكلمة النداء «ڤايرون»
+     * - خارج تشغيل الوسائط: يستجيب للأوامر المباشرة والاختصارات وكلمة النداء
+     */
     private fun extractCommandOrNull(rawSpeech: String): String? {
         val cleaned = rawSpeech.trim()
         val norm = normalizeArabic(cleaned)
         if (norm.length < 2) return null
 
-        // 1. تأكيد أو إلغاء درع الأمان
+        // 1. تأكيد أو إلغاء درع الأمان مقبول دائماً
         if (VyronEventBus.pendingSensitiveTarget != null) {
             if (norm == "تاكيد" || norm == "نعم" || norm == "تم" || norm == "موافق" ||
                 norm == "الغاء" || norm == "لا" || norm == "توقف"
@@ -462,7 +536,23 @@ class VyronOverlayService : Service() {
             }
         }
 
-        // 2. مطابقة الاختصارات الصوتية المخصصة للمستخدم
+        // 2. فحص وجود كلمة النداء (ڤايرون) — تعمل في كل الأحوال حتى أثناء الفيديو
+        val afterWake = extractAfterWakeWord(cleaned, norm)
+        if (afterWake != null) {
+            return afterWake
+        }
+
+        // 3. حماية الوسائط: إذا كان تيك توك أو يوتيوب يبث صوتاً الآن، تجاهل كلام الفيديو تماماً
+        if (VyronEventBus.mediaProtection && isMediaAudioActiveNow()) {
+            return null
+        }
+
+        // تجاهل الجمل السردية الطويلة جداً بدون كلمة نداء (غالباً حديث جانبي)
+        if (norm.split(Regex("\\s+")).size > 14) {
+            return null
+        }
+
+        // 4. مطابقة الاختصارات الصوتية المخصصة
         for (routine in VyronEventBus.routines) {
             val trig = normalizeArabic(routine.trigger)
             if (trig.isNotEmpty() && (norm == trig || norm.contains(trig))) {
@@ -470,22 +560,32 @@ class VyronOverlayService : Service() {
             }
         }
 
-        // 3. كلمة التنبيه (فايرون)
-        for (wake in wakeWords) {
-            val idx = norm.indexOf(wake)
-            if (idx >= 0) {
-                val after = cleaned.substring((idx + wake.length).coerceAtMost(cleaned.length)).trim()
-                if (after.isNotEmpty()) return after
-            }
-        }
-
-        // 4. أفعال وأوامر التحكم المباشر
+        // 5. أفعال الأوامر المباشرة
         for (prefix in commandPrefixes) {
             if (norm == prefix || norm.startsWith("$prefix ")) {
                 return cleaned
             }
         }
 
+        return null
+    }
+
+    private fun extractAfterWakeWord(original: String, norm: String): String? {
+        val origWords = original.trim().split(Regex("\\s+"))
+        val normWords = norm.trim().split(Regex("\\s+"))
+        val count = minOf(origWords.size, normWords.size)
+
+        for (i in 0 until count) {
+            val w = normWords[i]
+            val twoWords = if (i + 1 < count) "$w ${normWords[i + 1]}" else ""
+            if (wakeWords.any { it == twoWords }) {
+                val rest = origWords.drop(i + 2).joinToString(" ").trim()
+                if (rest.isNotEmpty()) return rest
+            } else if (wakeWords.any { it == w }) {
+                val rest = origWords.drop(i + 1).joinToString(" ").trim()
+                if (rest.isNotEmpty()) return rest
+            }
+        }
         return null
     }
 
@@ -511,7 +611,6 @@ class VyronOverlayService : Service() {
             override fun onError(error: Int) {
                 isListeningActive = false
 
-                // إنقاذ الكلام الجزئي إذا التقط النظام جملة ثم أعطى timeout/no_match
                 val rescued = latestPartialText.trim()
                 val ageMs = System.currentTimeMillis() - latestPartialTime
                 latestPartialText = ""
@@ -521,10 +620,9 @@ class VyronOverlayService : Service() {
                     if (processSpokenText(rescued)) return
                 }
 
-                // أخطاء صلبة تحتاج إعادة إنشاء الكائن، أما عدم المطابقة فإعادة فورية بـ 80ms
                 val delay = when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH,
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 80L
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 100L
                     SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 450L
                     SpeechRecognizer.ERROR_CLIENT,
                     SpeechRecognizer.ERROR_AUDIO,
@@ -564,8 +662,7 @@ class VyronOverlayService : Service() {
                 if (spoken.isNotEmpty() && processSpokenText(spoken)) {
                     return
                 }
-                // العودة السريعة جداً للاستماع حتى لا تضيع بداية الجملة التالية
-                scheduleRestart(80L)
+                scheduleRestart(90L)
             }
 
             override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -632,7 +729,6 @@ class VyronOverlayService : Service() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-SA")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            // مهلة صمت أطول حتى لا يقص النظام منتصف الجملة أثناء التفكير أو التنفس
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 4500L)
@@ -711,11 +807,9 @@ class VyronOverlayService : Service() {
             canvas.drawPath(outer, strokePaint)
             canvas.drawPath(inner, strokePaint)
 
-            // نقطة الشعار العلوية
             dotPaint.color = accent
             canvas.drawCircle(w * 0.50f, h * 0.28f, w * 0.048f, dotPaint)
 
-            // مؤشر الحالة الصغير أسفل الشعار
             dotPaint.color = when {
                 executing -> Color.parseColor("#F59E0B")
                 listening -> Color.parseColor("#10B981")

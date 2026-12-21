@@ -41,6 +41,12 @@ object VyronEventBus {
     var typingSpeed: String = "fast" // normal | fast | ultra
 
     @Volatile
+    var humanAppLaunch: Boolean = true
+
+    @Volatile
+    var mediaProtection: Boolean = true
+
+    @Volatile
     var riskGateEnabled: Boolean = true
 
     @Volatile
@@ -52,7 +58,7 @@ object VyronEventBus {
     @Volatile
     var routines: List<VyronRoutine> = emptyList()
 
-    // إحصائيات استهلاك التوكن والنموذج النشط
+    // إحصائيات استهلاك التوكن
     @Volatile
     var activeModel: String = "gemini-2.5-flash-lite"
 
@@ -70,8 +76,8 @@ object VyronEventBus {
 
     fun typingDelayMs(): Long = when (typingSpeed) {
         "ultra" -> 16L
-        "normal" -> 68L
-        else -> 36L
+        "normal" -> 65L
+        else -> 34L
     }
 
     fun loadPersisted(context: Context) {
@@ -80,6 +86,8 @@ object VyronEventBus {
         aiMode = prefs.getString("aiMode", "hybrid") ?: "hybrid"
         maxSteps = prefs.getInt("maxSteps", 10)
         typingSpeed = prefs.getString("typingSpeed", "fast") ?: "fast"
+        humanAppLaunch = prefs.getBoolean("humanAppLaunch", true)
+        mediaProtection = prefs.getBoolean("mediaProtection", true)
         riskGateEnabled = prefs.getBoolean("riskGate", true)
         whisperModeEnabled = prefs.getBoolean("whisperMode", true)
         autoListenEnabled = prefs.getBoolean("autoListen", true)
@@ -103,12 +111,20 @@ object VyronEventBus {
             editor.putString("aiMode", it)
         }
         (args["maxSteps"] as? Number)?.toInt()?.let {
-            maxSteps = it.coerceIn(3, 20)
+            maxSteps = it.coerceIn(4, 20)
             editor.putInt("maxSteps", maxSteps)
         }
         (args["typingSpeed"] as? String)?.let {
             typingSpeed = it
             editor.putString("typingSpeed", it)
+        }
+        (args["humanAppLaunch"] as? Boolean)?.let {
+            humanAppLaunch = it
+            editor.putBoolean("humanAppLaunch", it)
+        }
+        (args["mediaProtection"] as? Boolean)?.let {
+            mediaProtection = it
+            editor.putBoolean("mediaProtection", it)
         }
         (args["riskGate"] as? Boolean)?.let {
             riskGateEnabled = it

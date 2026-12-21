@@ -6,12 +6,15 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.TextUtils
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
 
@@ -19,6 +22,8 @@ class MainActivity : FlutterActivity() {
     private val eventChannelName = "com.vyron/events"
     private val micRequestCode = 7701
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val bgExecutor = Executors.newSingleThreadExecutor()
     private var pendingMicResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -103,6 +108,21 @@ class MainActivity : FlutterActivity() {
                     "updateConfig" -> {
                         VyronEventBus.applyConfig(this, call.arguments as? Map<*, *>)
                         result.success(true)
+                    }
+                    "testApiKey" -> {
+                        val key = call.argument<String>("apiKey") ?: ""
+                        bgExecutor.execute {
+                            val testRes = VyronAiPlanner.testConnection(this, key)
+                            mainHandler.post {
+                                result.success(
+                                    mapOf(
+                                        "ok" to testRes.ok,
+                                        "message" to testRes.message,
+                                        "model" to testRes.model
+                                    )
+                                )
+                            }
+                        }
                     }
                     "getAiStats" -> {
                         VyronEventBus.loadPersisted(this)
