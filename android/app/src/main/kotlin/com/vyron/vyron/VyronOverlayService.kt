@@ -107,7 +107,7 @@ class VyronOverlayService : Service() {
                         if (!VyronEventBus.isExecutingCommand && VyronEventBus.autoListenEnabled) {
                             voiceEngine?.setPaused(false)
                         }
-                    }, 350L)
+                    }, 150L)
                 }
             }
         }
@@ -131,7 +131,7 @@ class VyronOverlayService : Service() {
 
         VyronEventBus.emit(
             "service_state",
-            "ڤايرون جاهز بالرؤية البصرية والاستماع المباشر بدون لمس",
+            "ڤايرون جاهز بالرؤية الدقيقة والاستماع المباشر بدون لمس",
             running = true
         )
     }
@@ -267,7 +267,7 @@ class VyronOverlayService : Service() {
 
         val notification = builder
             .setContentTitle("ڤايرون نشط")
-            .setContentText("استماع مباشر بدون لمس ورؤية حقيقية للشاشة")
+            .setContentText("استماع مباشر بدون لمس — المس الزر للإيقاف الفوري أثناء التنفيذ")
             .setSmallIcon(R.mipmap.ic_launcher)
             .setOngoing(true)
             .build()
@@ -359,7 +359,14 @@ class VyronOverlayService : Service() {
                 }
                 MotionEvent.ACTION_UP -> {
                     v.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
-                    if (!moved) openTopCommandBar()
+                    if (!moved) {
+                        // أثناء تنفيذ مهمة: لمسة واحدة = إيقاف طارئ فوري!
+                        if (VyronEventBus.isExecutingCommand) {
+                            VyronAccessibilityService.instance?.cancelActiveTask("تم الإيقاف الفوري بلمسة")
+                        } else {
+                            openTopCommandBar()
+                        }
+                    }
                     true
                 }
                 else -> false
@@ -555,7 +562,7 @@ class VyronOverlayService : Service() {
                 VyronEventBus.emit("error", "فعّل صلاحية إمكانية الوصول لڤايرون أولاً")
                 if (VyronEventBus.autoListenEnabled) voiceEngine?.setPaused(false)
             }
-        }, 80L)
+        }, 70L)
     }
 
     private fun updateMicIndicator(active: Boolean) {
@@ -592,12 +599,16 @@ class VyronOverlayService : Service() {
             super.onDraw(canvas)
             val w = width.toFloat()
             val h = height.toFloat()
-            val accent = when {
-                executing -> Color.parseColor("#0EA5E9")
-                hearing -> Color.parseColor("#10B981")
-                else -> Color.parseColor("#2563EB")
+
+            if (executing) {
+                // مربع إيقاف أحمر أنيق أثناء التنفيذ (لمسة واحدة = إيقاف طارئ)
+                dotPaint.color = Color.parseColor("#DC2626")
+                val pad = w * 0.34f
+                canvas.drawRoundRect(pad, pad, w - pad, h - pad, w * 0.08f, w * 0.08f, dotPaint)
+                return
             }
 
+            val accent = if (hearing) Color.parseColor("#10B981") else Color.parseColor("#2563EB")
             strokePaint.strokeWidth = w * 0.082f
             strokePaint.color = accent
 
@@ -618,7 +629,6 @@ class VyronOverlayService : Service() {
             canvas.drawCircle(w * 0.50f, h * 0.28f, w * 0.048f, dotPaint)
 
             dotPaint.color = when {
-                executing -> Color.parseColor("#F59E0B")
                 hearing -> Color.parseColor("#EF4444")
                 listening -> Color.parseColor("#10B981")
                 else -> Color.parseColor("#94A3B8")

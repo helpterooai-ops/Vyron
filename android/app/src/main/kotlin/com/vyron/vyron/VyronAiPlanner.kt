@@ -13,10 +13,9 @@ import java.util.concurrent.ConcurrentHashMap
 
 data class VyronAiDecision(
     val action: String, // tap | type | open | swipe | dtap | back | home | wait | done | error
-    val x: Int = 500,   // 0..1000 إحداثية بصرية أفقية حقيقية
-    val y: Int = 500,   // 0..1000 إحداثية بصرية عمودية حقيقية
-    val x2: Int = -1,
-    val y2: Int = -1,
+    val targetId: Int = -1, // رقم Set-of-Mark الدقيق
+    val x: Int = -1,        // إحداثية احتياطية فقط للوحة الفيديو أو النقر المزدوج
+    val y: Int = -1,
     val text: String = "",
     val submit: Boolean = false,
     val direction: String = "up",
@@ -68,21 +67,21 @@ object VyronAiPlanner {
     private var cachedModels: List<String> = emptyList()
 
     private const val VISION_SYSTEM_PROMPT =
-        "You are Vyron, a Skydive-grade Android visual agent. Look carefully at the REAL phone screenshot and return ONLY 1 JSON object.\n" +
-        "Coordinate system: x and y are integers 0..1000 relative to the screenshot (0,0=top-left, 1000,1000=bottom-right).\n" +
-        "Actions:\n" +
-        "{\"a\":\"open\",\"v\":\"AppName\",\"p\":\"remaining steps\",\"s\":\"فتح التطبيق\"} (Use FIRST if user wants an app NOT currently open)\n" +
-        "{\"a\":\"tap\",\"x\":500,\"y\":120,\"r\":0,\"p\":\"remaining steps\",\"s\":\"وصف عربي قصير\"} (set r=1 ONLY for irreversible Send/Delete/Pay/Call)\n" +
-        "{\"a\":\"type\",\"x\":450,\"y\":85,\"t\":\"exact text\",\"g\":1,\"p\":\"remaining steps\",\"s\":\"كتابة\"} (x,y=exact center of visible search/input box; g=1 submit/search, g=0 keep)\n" +
-        "{\"a\":\"swipe\",\"d\":\"up|down|left|right\",\"p\":\"remaining steps\",\"s\":\"تمرير\"} (up=scroll down/next video; down=scroll up/reveal top bar)\n" +
-        "{\"a\":\"dtap\",\"x\":500,\"y\":500,\"p\":\"remaining steps\",\"s\":\"إعجاب\"}\n" +
+        "You are Vyron, a strict precision Android agent using Set-of-Mark visual grounding.\n" +
+        "The screenshot has numbered boxes [1],[2],[3]... ONLY on visible clickable/editable elements (green=input, red=button/card). The Legend lists ID|Type|Label.\n" +
+        "Return ONLY 1 raw JSON object (no markdown):\n" +
+        "{\"a\":\"open\",\"v\":\"AppName\",\"p\":\"remaining\",\"s\":\"فتح التطبيق\"} (Use FIRST if user wants an app != CurrentApp)\n" +
+        "{\"a\":\"tap\",\"id\":NUMBER,\"r\":0,\"p\":\"remaining\",\"s\":\"وصف قصير\"} (MUST pick exact numbered 'id' from boxes/Legend. NEVER invent coordinates in empty space or top bar! Use \"x\":500,\"y\":200 ONLY to tap a blank video player canvas to show controls. Set r=1 ONLY for irreversible Send/Delete/Pay/Call)\n" +
+        "{\"a\":\"type\",\"id\":NUMBER,\"t\":\"exact text\",\"g\":1,\"p\":\"remaining\",\"s\":\"كتابة\"} (green input box id; g=1 submit/search, g=0 keep)\n" +
+        "{\"a\":\"swipe\",\"d\":\"up|down|left|right\",\"p\":\"remaining\",\"s\":\"تمرير\"} (up=scroll down/next video; down=scroll up to reveal hidden search bar)\n" +
+        "{\"a\":\"dtap\",\"x\":500,\"y\":500,\"p\":\"remaining\",\"s\":\"إعجاب\"}\n" +
         "{\"a\":\"back\",\"p\":\"remaining\",\"s\":\"رجوع\"} | {\"a\":\"home\",\"p\":\"remaining\",\"s\":\"الرئيسية\"} | {\"a\":\"wait\",\"p\":\"loading\",\"s\":\"انتظار\"} | {\"a\":\"done\",\"p\":\"\",\"s\":\"تم\"}\n" +
-        "CRITICAL RULES:\n" +
-        "1. TRUST YOUR EYES ON THE SCREENSHOT. If a search bar or bottom bar is scrolled away/hidden, swipe 'down' to reveal it—NEVER tap an invisible spot!\n" +
-        "2. Tap the EXACT visual center of icons/cards you clearly see. Do NOT tap old search history items when typing a new query.\n" +
-        "3. YouTube channel latest video: open YouTube -> tap visible Search icon -> type channel name (g=1) -> tap the CHANNEL card (circular avatar/subscribers) -> tap 'الفيديوهات'/'Videos' tab -> tap the FIRST video card -> if fullscreen/landscape requested, tap center of video player to reveal controls, then tap the Fullscreen square icon at bottom-right of the video player.\n" +
-        "4. Multi-step discipline: put ALL unfinished sub-goals inside 'p'. Emit 'done' ONLY when 'p' is empty and EVERY part of Goal is visibly done on the screenshot.\n" +
-        "5. If the app is still showing a loading spinner/splash, emit 'wait'. If History shows NO_CHANGE, NEVER repeat the exact same tap."
+        "STRICT PRECISION RULES:\n" +
+        "1. NEVER repeat an action that gave NO_CHANGE in History. If stuck or target isn't visible, swipe or emit 'done'—NEVER spam random taps.\n" +
+        "2. Search suggestions screen (TikTok/YouTube): if query is ALREADY typed in the search box, tap the visible red 'بحث'/'Search' button ID OR the matching suggestion text ID—NEVER tap clear (X), back arrow, or history arrow!\n" +
+        "3. If a search bar is scrolled away on YouTube home, swipe 'down' first.\n" +
+        "4. YouTube channel latest video: search -> tap CHANNEL card (avatar + subscribers) -> tap 'الفيديوهات'/'Videos' tab -> tap FIRST video -> for fullscreen, tap video player center (x:500,y:200) if controls hidden, then tap Fullscreen icon ID.\n" +
+        "5. Emit 'done' as soon as EVERY part of Goal is visibly completed."
 
     private fun buildEndpoint(provider: String, model: String, apiKey: String): String {
         val encodedKey = URLEncoder.encode(apiKey.trim(), "UTF-8")
@@ -155,7 +154,7 @@ object VyronAiPlanner {
                         VyronEventBus.recordAiUsage(context, model, res.tokens)
                         return ApiTestResult(
                             ok = true,
-                            message = "تم الاتصال بنجاح عبر Google AI Studio — محرك الرؤية والصوت جاهز",
+                            message = "تم الاتصال بنجاح عبر Google AI Studio — الرؤية الدقيقة جاهزة",
                             model = model
                         )
                     }
@@ -199,7 +198,7 @@ object VyronAiPlanner {
                         VyronEventBus.recordAiUsage(context, model, res.tokens)
                         return ApiTestResult(
                             ok = true,
-                            message = "تم الاتصال بنجاح عبر Vertex AI — محرك الرؤية والصوت جاهز",
+                            message = "تم الاتصال بنجاح عبر Vertex AI — الرؤية الدقيقة جاهزة",
                             model = model
                         )
                     } else if (res.status == CallStatus.AUTH_ERROR) {
@@ -215,7 +214,6 @@ object VyronAiPlanner {
         return ApiTestResult(false, "فشل التحقق: $reason")
     }
 
-    /** فهم الصوت الخام مباشرة عبر Gemini Audio وتصفية الضوضاء وكلام الفيديوهات */
     fun transcribeAndFilterVoice(
         context: Context,
         wavBase64: String,
@@ -259,7 +257,6 @@ object VyronAiPlanner {
 
         val provider = cachedProvider.ifEmpty { PROVIDER_STUDIO }
         val baseModels = if (cachedModels.isNotEmpty()) cachedModels else STUDIO_VISION_FALLBACK
-        // للصوت نفضّل flash-lite أولاً (أسرع وأقل توكن) ثم flash
         val audioModels = baseModels.sortedBy { if (it.contains("flash-lite", true)) 0 else 1 }
         val now = System.currentTimeMillis()
 
@@ -290,13 +287,12 @@ object VyronAiPlanner {
         return VoiceFilterResult(false)
     }
 
-    /** التخطيط البصري المباشر من لقطة الشاشة الحقيقية (مستوى Skydive) */
     fun planNextStepWithVision(
         context: Context,
         goal: String,
-        screenshotBase64: String?,
+        annotatedScreenshotBase64: String?,
         currentApp: String,
-        fallbackTextSnapshot: String,
+        elementsLegend: String,
         recentHistory: List<String>,
         remainingPlan: String,
         isLandscape: Boolean
@@ -316,19 +312,19 @@ object VyronAiPlanner {
             append("\nCurrentApp: ").append(currentApp).append(" (").append(orient).append(')')
             if (remainingPlan.isNotBlank()) append("\nRemainingPlan: ").append(remainingPlan)
             append("\nHistory: ").append(historyText)
-            if (screenshotBase64 == null && fallbackTextSnapshot.isNotBlank()) {
-                append("\nScreenText(no screenshot available):\n").append(fallbackTextSnapshot)
+            if (elementsLegend.isNotBlank()) {
+                append("\nClickable Elements Legend:\n").append(elementsLegend)
             }
         }
 
         val parts = JSONArray().put(JSONObject().put("text", prompt))
-        if (!screenshotBase64.isNullOrEmpty()) {
+        if (!annotatedScreenshotBase64.isNullOrEmpty()) {
             parts.put(
                 JSONObject().put(
                     "inlineData",
                     JSONObject()
                         .put("mimeType", "image/jpeg")
-                        .put("data", screenshotBase64)
+                        .put("data", annotatedScreenshotBase64)
                 )
             )
         }
@@ -553,7 +549,7 @@ object VyronAiPlanner {
                         ?.trim() ?: ""
 
                     val usage = json.optJSONObject("usageMetadata")
-                    val tokens = usage?.optInt("totalTokenCount", 0) ?: 280
+                    val tokens = usage?.optInt("totalTokenCount", 0) ?: 300
                     RawCallResult(CallStatus.SUCCESS, code, text, tokens)
                 }
                 code == 429 || code == 503 ->
@@ -611,12 +607,15 @@ object VyronAiPlanner {
     private fun parseDecision(raw: String, model: String, tokens: Int): VyronAiDecision {
         return try {
             val obj = extractJsonObject(raw)
+            val parsedId = if (obj.has("id")) obj.optInt("id", -1) else obj.optInt("i", -1)
+            val parsedX = if (obj.has("x")) obj.optInt("x", -1).coerceIn(5, 995) else -1
+            val parsedY = if (obj.has("y")) obj.optInt("y", -1).coerceIn(5, 995) else -1
+
             VyronAiDecision(
                 action = obj.optString("a", "done").lowercase().trim(),
-                x = obj.optInt("x", 500).coerceIn(5, 995),
-                y = obj.optInt("y", 500).coerceIn(5, 995),
-                x2 = obj.optInt("x2", -1),
-                y2 = obj.optInt("y2", -1),
+                targetId = parsedId,
+                x = parsedX,
+                y = parsedY,
                 text = obj.optString("t", obj.optString("v", "")),
                 submit = obj.optInt("g", 0) == 1 || obj.optBoolean("g", false),
                 direction = obj.optString("d", "up").lowercase().trim(),

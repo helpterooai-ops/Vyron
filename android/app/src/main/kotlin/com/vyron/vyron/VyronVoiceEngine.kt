@@ -20,11 +20,11 @@ class VyronVoiceEngine(
 ) {
     companion object {
         private const val SAMPLE_RATE = 16000
-        private const val FRAME_SAMPLES = 800 // 50ms لكل إطار صوتي
-        private const val PRE_ROLL_SAMPLES = 16000 // ثانية كاملة مخزّنة مسبقاً لمنع قص أول كلمة
-        private const val MIN_SPEECH_MS = 520L
-        private const val MAX_SPEECH_MS = 12500L
-        private const val SILENCE_END_FRAMES = 17 // 850ms صمت لإنهاء الجملة بسلاسة
+        private const val FRAME_SAMPLES = 800 // 50ms
+        private const val PRE_ROLL_SAMPLES = 16000 // ثانية مخزّنة مسبقاً لمنع قص أول كلمة
+        private const val MIN_SPEECH_MS = 460L
+        private const val MAX_SPEECH_MS = 12000L
+        private const val SILENCE_END_FRAMES = 13 // 650ms استجابة أسرع للتتابع الفوري
     }
 
     private val running = AtomicBoolean(false)
@@ -82,7 +82,6 @@ class VyronVoiceEngine(
                 return null
             }
 
-            // تفعيل إلغاء الصدى وكتم الضوضاء العتادي على معالج الصوت
             val sid = rec.audioSessionId
             try {
                 if (AcousticEchoCanceler.isAvailable()) {
@@ -152,7 +151,7 @@ class VyronVoiceEngine(
                 preRollPos = 0
                 activeTriggerStreak = 0
                 try {
-                    Thread.sleep(140L)
+                    Thread.sleep(90L)
                 } catch (_: InterruptedException) {
                     break
                 }
@@ -162,7 +161,7 @@ class VyronVoiceEngine(
             val rec = audioRecord ?: openHardware()
             if (rec == null) {
                 try {
-                    Thread.sleep(1200L)
+                    Thread.sleep(1000L)
                 } catch (_: InterruptedException) {
                     break
                 }
@@ -178,7 +177,7 @@ class VyronVoiceEngine(
             if (read <= 0) {
                 releaseHardware()
                 try {
-                    Thread.sleep(300L)
+                    Thread.sleep(250L)
                 } catch (_: InterruptedException) {
                     break
                 }
@@ -197,7 +196,6 @@ class VyronVoiceEngine(
             )
 
             if (!inSpeech) {
-                // تحديث مستوى ضوضاء الغرفة تدريجياً في فترات الهدوء
                 if (rms < startThreshold) {
                     noiseFloor = (noiseFloor * 0.94 + rms * 0.06).coerceIn(140.0, 1800.0)
                     activeTriggerStreak = 0
@@ -205,14 +203,12 @@ class VyronVoiceEngine(
                     activeTriggerStreak++
                 }
 
-                // تخزين مستمر في الذاكرة الدائرية المسبقة (ثانية كاملة)
                 for (i in 0 until read) {
                     preRoll[preRollPos] = frame[i]
                     preRollPos = (preRollPos + 1) % PRE_ROLL_SAMPLES
                     if (preRollCount < PRE_ROLL_SAMPLES) preRollCount++
                 }
 
-                // بدء الكلام بعد إطارين نشطين متتاليين (100ms) لتجاهل الطرقات المفاجئة
                 if (activeTriggerStreak >= 2) {
                     inSpeech = true
                     silenceFrames = 0
@@ -220,7 +216,6 @@ class VyronVoiceEngine(
                     speechStartMs = System.currentTimeMillis()
                     speechPcm.reset()
 
-                    // تفريغ الذاكرة المسبقة كاملة لضمان التقاط الكلمة الأولى 100%
                     val startIdx = if (preRollCount < PRE_ROLL_SAMPLES) 0 else preRollPos
                     for (i in 0 until preRollCount) {
                         appendShortLE(speechPcm, preRoll[(startIdx + i) % PRE_ROLL_SAMPLES])
@@ -247,8 +242,7 @@ class VyronVoiceEngine(
                     val rawBytes = speechPcm.toByteArray()
                     speechPcm.reset()
 
-                    // نتأكد أن المقطع يحتوي على كلام فعلي وليس ضجة قصيرة
-                    if (elapsed >= MIN_SPEECH_MS && activeVoiceFrames >= 6 && rawBytes.size > 12000) {
+                    if (elapsed >= MIN_SPEECH_MS && activeVoiceFrames >= 5 && rawBytes.size > 11000) {
                         val wavBytes = wrapPcmAsWav(rawBytes)
                         val b64 = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
                         onSpeechCaptured(b64, elapsed)
@@ -275,9 +269,7 @@ class VyronVoiceEngine(
     }
 
     private fun appendSamplesLE(out: ByteArrayOutputStream, samples: ShortArray, count: Int) {
-        for (i in 0 until count) {
-            appendShortLE(out, samples[i])
-        }
+        for (i in 0 until count) appendShortLE(out, samples[i])
     }
 
     private fun wrapPcmAsWav(pcmData: ByteArray): ByteArray {
@@ -288,13 +280,13 @@ class VyronVoiceEngine(
             putInt(totalDataLen)
             put("WAVE".toByteArray(Charsets.US_ASCII))
             put("fmt ".toByteArray(Charsets.US_ASCII))
-            putInt(16) // PCM chunk size
-            putShort(1) // AudioFormat = PCM
-            putShort(1) // Mono
+            putInt(16)
+            putShort(1)
+            putShort(1)
             putInt(SAMPLE_RATE)
             putInt(byteRate)
-            putShort(2) // BlockAlign
-            putShort(16) // BitsPerSample
+            putShort(2)
+            putShort(16)
             put("data".toByteArray(Charsets.US_ASCII))
             putInt(pcmData.size)
         }.array()
