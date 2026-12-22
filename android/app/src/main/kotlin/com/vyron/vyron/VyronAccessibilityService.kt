@@ -2,7 +2,9 @@ package com.vyron.vyron
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
@@ -10,9 +12,13 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
+import android.util.Base64
+import android.view.Display
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -35,8 +41,10 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var lastScreenshotAtMs = 0L
 
-    private var pendingRiskRect: Rect? = null
+    private var pendingRiskX = 0f
+    private var pendingRiskY = 0f
     private var pendingRiskGoal: String? = null
     private var pendingRiskPlan: String = ""
     private var pendingRiskHistory: MutableList<String> = mutableListOf()
@@ -80,7 +88,7 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
         instance = this
         VyronEventBus.loadPersisted(this)
         tts = TextToSpeech(this, this)
-        VyronEventBus.emit("status", "محرك ڤايرون الهجين متصل وجاهز")
+        VyronEventBus.emit("status", "محرك الرؤية البصرية متصل وجاهز")
     }
 
     override fun onInit(status: Int) {
@@ -108,6 +116,18 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
         return findBestActiveRoot()?.packageName?.toString()?.lowercase(Locale.ROOT) ?: ""
     }
 
+    /** أبعاد الشاشة الفعلية بدقة تامة في الوضع العمودي والعرضي معاً */
+    private fun getRealScreenSize(): Pair<Int, Int> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val bounds = wm.currentWindowMetrics.bounds
+            Pair(bounds.width().coerceAtLeast(1), bounds.height().coerceAtLeast(1))
+        } else {
+            val dm = resources.displayMetrics
+            Pair(dm.widthPixels.coerceAtLeast(1), dm.heightPixels.coerceAtLeast(1))
+        }
+    }
+
     private fun speakBrief(text: String) {
         if (VyronEventBus.whisperModeEnabled && ttsReady && text.isNotBlank()) {
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "vyron_tts")
@@ -119,11 +139,11 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
         val norm = normalizeArabic(original)
         if (norm.isEmpty()) return
 
-        // 1. أمر الإيقاف الفوري
+        // 1. الإيقاف الفوري
         if (norm == "توقف" || norm == "وقف" || norm == "الغاء المهمه") {
             taskGeneration.incrementAndGet()
             clearPendingRisk()
-            VyronCursorOverlay.scheduleHide(200L)
+            VyronCursorOverlay.scheduleHide(180L)
             VyronEventBus.setExecuting(false)
             report("تم إيقاف المهمة فوراً", "تم الإيقاف")
             return
@@ -133,35 +153,33 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
         if (VyronEventBus.pendingSensitiveTarget != null) {
             when {
                 norm == "تاكيد" || norm == "نعم" || norm == "تم" || norm == "موافق" || norm == "نفذ" -> {
-                    val rect = pendingRiskRect
-                    val label = VyronEventBus.pendingSensitiveTarget ?: "العنصر"
+                    val tx = pendingRiskX
+                    val ty = pendingRiskY
+                    val label = VyronEventBus.pendingSensitiveTarget ?: "الإجراء"
                     val resumeGoal = pendingRiskGoal
                     val resumePlan = pendingRiskPlan
                     val resumeHistory = pendingRiskHistory.toMutableList()
                     clearPendingRisk()
 
-                    if (rect != null) {
-                        val gen = taskGeneration.incrementAndGet()
-                        VyronEventBus.setExecuting(true)
-                        val beforeSig = captureSnapshot().signature
-                        VyronCursorOverlay.moveAndTap(this, rect.exactCenterX(), rect.exactCenterY()) {
-                            dispatchPhysicalTap(rect.exactCenterX(), rect.exactCenterY())
-                            report("تم التأكيد والضغط على: $label", "تم")
-                            if (resumeGoal != null) {
-                                resumeHistory.add("confirmed:$label")
-                                waitForScreenSettle(gen, beforeSig, maxWaitMs = 900L) {
-                                    runAiStep(gen, resumeGoal, 1, resumeHistory, resumePlan)
-                                }
-                            } else {
-                                finishTask(gen)
-                            }
+                    val gen = taskGeneration.incrementAndGet()
+                    VyronEventBus.setExecuting(true)
+                    VyronCursorOverlay.moveAndTap(this, tx, ty) {
+                        dispatchPhysicalTap(tx, ty)
+                        report("تم التأكيد: $label", "تم")
+                        if (resumeGoal != null) {
+                            resumeHistory.add("confirmed:$label")
+                            mainHandler.postDelayed({
+                                runVisionStep(gen, resumeGoal, 1, resumeHistory, resumePlan)
+                            }, 850L)
+                        } else {
+                            finishTask(gen)
                         }
                     }
                     return
                 }
                 norm == "الغاء" || norm == "لا" -> {
                     clearPendingRisk()
-                    VyronCursorOverlay.scheduleHide(200L)
+                    VyronCursorOverlay.scheduleHide(180L)
                     report("تم إلغاء الإجراء الحساس", "تم الإلغاء")
                     return
                 }
@@ -172,20 +190,20 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
         clearPendingRisk()
         VyronEventBus.setExecuting(true)
 
-        // 3. الأوامر الفردية المباشرة فقط (0 توكن) — أي مهمة مركّبة تذهب فوراً للعقل الهجين
-        if (VyronEventBus.aiMode != "ai_only" && tryLocalZeroTokenCommand(gen, original, norm)) {
+        // 3. الأوامر الفردية الصرفة فقط (0 توكن) — أي مهمة مركّبة تذهب مباشرة لمحرك الرؤية
+        if (VyronEventBus.aiMode != "ai_only" && tryPureSingleLocalCommand(gen, original, norm)) {
             return
         }
 
-        // 4. حلقة العقل الهجين السريعة متعددة الخطوات (Skydive-grade Loop)
+        // 4. حلقة الرؤية الحقيقية متعددة الخطوات (Skydive Vision Loop)
         if (VyronEventBus.aiMode != "local_only" && VyronEventBus.geminiApiKey.isNotBlank()) {
-            VyronEventBus.emit("ai_start", "ينفّذ: «$original»")
-            runAiStep(gen, original, 0, mutableListOf(), "")
+            VyronEventBus.emit("ai_start", "يرى الشاشة وينفّذ: «$original»")
+            runVisionStep(gen, original, 0, mutableListOf(), "")
             return
         }
 
-        // 5. احتياطي محلي عند عدم وجود مفتاح
-        runLocalFallback(gen, original, norm)
+        report("أضف مفتاح الذكاء واختبره في الإعدادات لتنفيذ: «$original»", "أضف مفتاح الذكاء")
+        finishTask(gen)
     }
 
     private fun expandRoutineIfMatched(input: String): String {
@@ -200,7 +218,8 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
         return input
     }
 
-    private fun tryLocalZeroTokenCommand(gen: Int, original: String, norm: String): Boolean {
+    /** ينفّذ فقط الأوامر الفردية القصيرة جداً (1-3 كلمات) بدون أي مهام تابعة */
+    private fun tryPureSingleLocalCommand(gen: Int, original: String, norm: String): Boolean {
         when (norm) {
             "رجوع", "ارجع", "العوده" -> {
                 performGlobalAction(GLOBAL_ACTION_BACK)
@@ -216,179 +235,242 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
             }
             "الاشعارات", "افتح الاشعارات" -> {
                 performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
-                report("فتح الإشعارات", "الإشعارات")
+                report("الإشعارات", "الإشعارات")
                 finishTask(gen)
                 return true
             }
             "التطبيقات الاخيره", "الاخيره" -> {
                 performGlobalAction(GLOBAL_ACTION_RECENTS)
-                report("التطبيقات الأخيرة", "الأخيرة")
+                report("الأخيرة", "الأخيرة")
                 finishTask(gen)
                 return true
             }
         }
 
-        // أوامر تيك توك والفيديوهات الفردية (0 توكن)
-        val nextVideoMatches = listOf(
+        val nextVideo = listOf(
             "انكش", "انكش الفيديو", "انكش الفيديو اللي بعده", "الفيديو اللي بعده",
-            "اللي بعده", "التالي", "قلب", "مرر لتحت", "انزل", "اسحب لتحت", "تحت"
+            "اللي بعده", "التالي", "قلب", "انزل", "اسحب لتحت"
         )
-        if (nextVideoMatches.any { norm == it } && !isCompoundTask(norm)) {
+        if (nextVideo.any { norm == it }) {
             performVisualSwipe("up") {
-                report("الفيديو التالي", "")
+                report("التالي", "")
                 finishTask(gen)
             }
             return true
         }
 
-        val prevVideoMatches = listOf(
-            "الفيديو اللي قبله", "اللي قبله", "السابق", "ارجع للفيديو", "اطلع", "اسحب لفوق", "فوق"
-        )
-        if (prevVideoMatches.any { norm == it } && !isCompoundTask(norm)) {
+        val prevVideo = listOf("الفيديو اللي قبله", "اللي قبله", "السابق", "اطلع", "اسحب لفوق")
+        if (prevVideo.any { norm == it }) {
             performVisualSwipe("down") {
-                report("الفيديو السابق", "")
+                report("السابق", "")
                 finishTask(gen)
             }
             return true
         }
 
-        val likeMatches = listOf("سوي اعجاب", "اعجاب", "حط اعجاب", "لايك", "حط لايك", "سوي لايك")
-        if (likeMatches.any { norm == it }) {
-            performInstantLike(gen)
-            return true
+        val likeOnly = listOf("سوي اعجاب", "اعجاب", "حط اعجاب", "لايك", "حط لايك", "سوي لايك")
+        if (likeOnly.any { norm == it }) {
+            val pkg = currentForegroundPackage()
+            if (pkg.contains("musically") || pkg.contains("trill") || pkg.contains("tiktok")) {
+                val (w, h) = getRealScreenSize()
+                VyronCursorOverlay.moveAndTap(this, w * 0.5f, h * 0.48f) {
+                    dispatchDoubleTap(w * 0.5f, h * 0.48f) {
+                        report("تم الإعجاب", "إعجاب")
+                        finishTask(gen)
+                    }
+                }
+                return true
+            }
+            // في غير تيك توك نتركها للرؤية البصرية لتضغط زر الإعجاب الصحيح
+            return false
         }
 
-        // فتح تطبيق منفرد فقط (بدون مهام إضافية)
-        if (!isCompoundTask(norm)) {
-            val openPrefixes = listOf("افتح لي ", "افتح ", "شغل ", "روح تطبيق ", "روح على ", "روح ")
+        // فتح تطبيق منفرد فقط إذا لم توجد أي كلمة إضافية بعد اسم التطبيق
+        val words = norm.split(Regex("\\s+"))
+        if (words.size in 2..3) {
+            val openPrefixes = listOf("افتح لي ", "افتح ", "شغل ", "روح ")
             for (prefix in openPrefixes) {
                 if (norm.startsWith(prefix)) {
-                    val appName = stripOriginalPrefix(original, prefix)
-                    if (appName.isNotEmpty() && resolveInstalledAppInfo(appName) != null) {
-                        openAppHumanWay(gen, appName) {
-                            finishTask(gen)
-                        }
+                    val candidate = stripOriginalPrefix(original, prefix)
+                    val app = resolveInstalledAppInfo(candidate)
+                    if (app != null && isExactAppMatch(candidate, app)) {
+                        openAppHumanWay(gen, candidate) { finishTask(gen) }
                         return true
                     }
                 }
             }
         }
-
         return false
     }
 
-    private fun isCompoundTask(norm: String): Boolean {
-        val multiMarkers = listOf(
-            " و", " ثم ", " بعدين ", " وبعدين ", " ابحث ", " اكتب ", " علق ",
-            " تعليق ", " رد ", " ارسل ", " اتصل ", " قناه ", " فيديو ", " كبر ", " عرضي "
-        )
-        return multiMarkers.any { norm.contains(it) }
+    private fun isExactAppMatch(candidate: String, app: InstalledAppInfo): Boolean {
+        val c = normalizeArabic(candidate)
+        val lbl = normalizeArabic(app.displayLabel)
+        if (c == lbl) return true
+        return appAliases[c] != null
     }
 
-    private fun performInstantLike(gen: Int) {
-        val root = findBestActiveRoot()
-        val pkg = root?.packageName?.toString()?.lowercase(Locale.ROOT) ?: ""
-
-        if (pkg.contains("musically") || pkg.contains("trill") || pkg.contains("tiktok")) {
-            val dm = resources.displayMetrics
-            val cx = dm.widthPixels * 0.5f
-            val cy = dm.heightPixels * 0.48f
-            VyronCursorOverlay.moveAndTap(this, cx, cy) {
-                dispatchDoubleTap(cx, cy) {
-                    report("تم تسجيل الإعجاب", "إعجاب")
-                    finishTask(gen)
-                }
-            }
+    /** التقاط لقطة شاشة حقيقية صامتة (API 30+) مع إخفاء المؤشر والزر العائم مؤقتاً واحترام مهلة أندرويد 1 ثانية */
+    private fun captureRealScreenshot(
+        gen: Int,
+        retryCount: Int = 0,
+        onCaptured: (base64Jpeg: String?) -> Unit
+    ) {
+        if (gen != taskGeneration.get()) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            onCaptured(null)
             return
         }
 
-        if (root != null) {
-            val likeNode = findBestNodeByQueries(root, listOf("اعجاب", "إعجاب", "like", "digg"))
-            if (likeNode != null) {
-                val rect = Rect()
-                likeNode.getBoundsInScreen(rect)
-                VyronCursorOverlay.moveAndTap(this, rect.exactCenterX(), rect.exactCenterY()) {
-                    dispatchPhysicalTap(rect.exactCenterX(), rect.exactCenterY())
-                    report("تم تسجيل الإعجاب", "إعجاب")
-                    finishTask(gen)
-                }
-                return
+        val elapsedSinceLast = System.currentTimeMillis() - lastScreenshotAtMs
+        val waitNeeded = (1060L - elapsedSinceLast).coerceAtLeast(0L)
+        if (waitNeeded > 0L) {
+            mainHandler.postDelayed({
+                captureRealScreenshot(gen, retryCount, onCaptured)
+            }, waitNeeded)
+            return
+        }
+
+        VyronCursorOverlay.setHiddenForCapture(true)
+        VyronEventBus.setOverlayHiddenForCapture(true)
+
+        mainHandler.postDelayed({
+            if (gen != taskGeneration.get()) {
+                VyronCursorOverlay.setHiddenForCapture(false)
+                VyronEventBus.setOverlayHiddenForCapture(false)
+                return@postDelayed
             }
-        }
+            lastScreenshotAtMs = System.currentTimeMillis()
+            try {
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            VyronCursorOverlay.setHiddenForCapture(false)
+                            VyronEventBus.setOverlayHiddenForCapture(false)
+                            aiExecutor.execute {
+                                val b64 = encodeScreenshotToJpegBase64(screenshot)
+                                mainHandler.post {
+                                    if (gen == taskGeneration.get()) onCaptured(b64)
+                                }
+                            }
+                        }
 
-        if (VyronEventBus.geminiApiKey.isNotBlank() && VyronEventBus.aiMode != "local_only") {
-            runAiStep(gen, "سوي إعجاب", 0, mutableListOf(), "")
-        } else {
-            report("لم أجد زر إعجاب على هذه الشاشة", "")
-            finishTask(gen)
-        }
+                        override fun onFailure(errorCode: Int) {
+                            VyronCursorOverlay.setHiddenForCapture(false)
+                            VyronEventBus.setOverlayHiddenForCapture(false)
+                            if (errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT && retryCount < 2) {
+                                lastScreenshotAtMs = System.currentTimeMillis()
+                                mainHandler.postDelayed({
+                                    captureRealScreenshot(gen, retryCount + 1, onCaptured)
+                                }, 650L)
+                            } else {
+                                onCaptured(null)
+                            }
+                        }
+                    }
+                )
+            } catch (_: Exception) {
+                VyronCursorOverlay.setHiddenForCapture(false)
+                VyronEventBus.setOverlayHiddenForCapture(false)
+                onCaptured(null)
+            }
+        }, 45L)
     }
 
-    private fun captureSnapshot(): ScreenSnapshot {
-        val dm = resources.displayMetrics
-        return VyronScreenCompressor.capture(findBestActiveRoot(), dm.widthPixels, dm.heightPixels)
-    }
+    private fun encodeScreenshotToJpegBase64(screenshot: ScreenshotResult): String? {
+        val hwBuffer = screenshot.hardwareBuffer
+        return try {
+            val hwBmp = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace) ?: return null
+            val softBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false)
+            hwBmp.recycle()
+            if (softBmp == null) return null
 
-    /** انتظار تكيّفي سريع: يفحص الشاشة كل 200ms ويتقدم فور تغيّرها واستقرارها */
-    private fun waitForScreenSettle(
-        gen: Int,
-        previousSignature: String,
-        maxWaitMs: Long,
-        onSettled: (changed: Boolean) -> Unit
-    ) {
-        val startMs = System.currentTimeMillis()
-        fun poll() {
-            if (gen != taskGeneration.get()) return
-            val elapsed = System.currentTimeMillis() - startMs
-            val currentSig = captureSnapshot().signature
-            if (currentSig != previousSignature && currentSig != "empty") {
-                // مهلة استقرار قصيرة جداً لاكتمال رسم العناصر بعد الانتقال
-                mainHandler.postDelayed({
-                    if (gen == taskGeneration.get()) onSettled(true)
-                }, 220L)
-            } else if (elapsed >= maxWaitMs) {
-                onSettled(false)
+            val maxSide = 640
+            val w = softBmp.width
+            val h = softBmp.height
+            val scale = if (maxOf(w, h) > maxSide) {
+                maxSide.toFloat() / maxOf(w, h).toFloat()
             } else {
-                mainHandler.postDelayed({ poll() }, 200L)
+                1f
+            }
+
+            val finalBmp = if (scale < 0.99f) {
+                val scaled = Bitmap.createScaledBitmap(
+                    softBmp,
+                    (w * scale).toInt().coerceAtLeast(1),
+                    (h * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+                softBmp.recycle()
+                scaled
+            } else {
+                softBmp
+            }
+
+            val out = ByteArrayOutputStream(32 * 1024)
+            finalBmp.compress(Bitmap.CompressFormat.JPEG, 68, out)
+            finalBmp.recycle()
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        } catch (_: Exception) {
+            null
+        } finally {
+            try {
+                hwBuffer.close()
+            } catch (_: Exception) {
             }
         }
-        mainHandler.postDelayed({ poll() }, 260L)
     }
 
-    /** حلقة العقل الهجين السريعة والدقيقة */
-    private fun runAiStep(
+    /** حلقة الرؤية الحقيقية: لقطة شاشة -> قرار بصري دقيق -> لمس/كتابة -> تحقق ومتابعة */
+    private fun runVisionStep(
         gen: Int,
         goal: String,
         stepIndex: Int,
         history: MutableList<String>,
-        planNote: String
+        remainingPlan: String
     ) {
         if (gen != taskGeneration.get()) return
         if (stepIndex >= VyronEventBus.maxSteps) {
-            report("انتهت خطوات المهمة (${VyronEventBus.maxSteps})", "انتهى الحد")
+            report("انتهى الحد الأقصى للخطوات (${VyronEventBus.maxSteps})", "انتهى الحد")
             finishTask(gen)
             return
         }
 
-        val snapshot = captureSnapshot()
+        val (sw, sh) = getRealScreenSize()
+        val isLandscape = sw > sh
+        val textSnap = VyronScreenCompressor.capture(findBestActiveRoot(), sw, sh)
 
-        aiExecutor.execute {
-            if (gen != taskGeneration.get()) return@execute
-            val decision = VyronAiPlanner.planNextStep(this, goal, snapshot, history, planNote)
+        captureRealScreenshot(gen) { screenshotB64 ->
+            if (gen != taskGeneration.get()) return@captureRealScreenshot
+            aiExecutor.execute {
+                if (gen != taskGeneration.get()) return@execute
+                val decision = VyronAiPlanner.planNextStepWithVision(
+                    context = this,
+                    goal = goal,
+                    screenshotBase64 = screenshotB64,
+                    currentApp = textSnap.appShortName,
+                    fallbackTextSnapshot = if (screenshotB64 == null) textSnap.compactText else "",
+                    recentHistory = history,
+                    remainingPlan = remainingPlan,
+                    isLandscape = isLandscape
+                )
 
-            mainHandler.post {
-                if (gen != taskGeneration.get()) return@post
-                executeAiDecision(gen, goal, stepIndex, history, snapshot, decision)
+                mainHandler.post {
+                    if (gen != taskGeneration.get()) return@post
+                    executeVisionDecision(gen, goal, stepIndex, history, textSnap.signature, decision)
+                }
             }
         }
     }
 
-    private fun executeAiDecision(
+    private fun executeVisionDecision(
         gen: Int,
         goal: String,
         stepIndex: Int,
         history: MutableList<String>,
-        snapshot: ScreenSnapshot,
+        beforeSig: String,
         decision: VyronAiDecision
     ) {
         if (decision.action == "error") {
@@ -397,7 +479,7 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
             return
         }
 
-        val nextPlan = decision.planNote.ifBlank { "" }
+        val nextPlan = decision.remainingPlan
         if (decision.summary.isNotEmpty()) {
             VyronEventBus.emit(
                 type = "ai_step",
@@ -406,6 +488,8 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
                 model = decision.modelUsed
             )
         }
+
+        val (sw, sh) = getRealScreenSize()
 
         when (decision.action) {
             "done" -> {
@@ -416,23 +500,23 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
             "wait" -> {
                 history.add("wait")
                 mainHandler.postDelayed({
-                    runAiStep(gen, goal, stepIndex + 1, history, nextPlan)
-                }, 750L)
+                    runVisionStep(gen, goal, stepIndex + 1, history, nextPlan)
+                }, 950L)
             }
 
             "back" -> {
                 performGlobalAction(GLOBAL_ACTION_BACK)
                 history.add("back")
-                waitForScreenSettle(gen, snapshot.signature, maxWaitMs = 800L) {
-                    runAiStep(gen, goal, stepIndex + 1, history, nextPlan)
+                waitForScreenChange(gen, beforeSig, 900L) {
+                    runVisionStep(gen, goal, stepIndex + 1, history, nextPlan)
                 }
             }
 
             "home" -> {
                 performGlobalAction(GLOBAL_ACTION_HOME)
                 history.add("home")
-                waitForScreenSettle(gen, snapshot.signature, maxWaitMs = 800L) {
-                    runAiStep(gen, goal, stepIndex + 1, history, nextPlan)
+                waitForScreenChange(gen, beforeSig, 900L) {
+                    runVisionStep(gen, goal, stepIndex + 1, history, nextPlan)
                 }
             }
 
@@ -440,123 +524,84 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
                 val appName = decision.text.trim()
                 history.add("open:$appName")
                 openAppHumanWay(gen, appName) {
-                    waitForScreenSettle(gen, snapshot.signature, maxWaitMs = 1100L) {
-                        runAiStep(gen, goal, stepIndex + 1, history, nextPlan)
-                    }
+                    // الاستمرار المؤكّد إلى الخطوة الثانية داخل التطبيق بعد اكتمال فتحه
+                    runVisionStep(gen, goal, stepIndex + 1, history, nextPlan)
                 }
             }
 
             "swipe" -> {
                 history.add("swipe:${decision.direction}")
-                performVisualSwipe(decision.direction) {
-                    waitForScreenSettle(gen, snapshot.signature, maxWaitMs = 700L) {
-                        runAiStep(gen, goal, stepIndex + 1, history, nextPlan)
+                if (decision.x2 >= 0 && decision.y2 >= 0) {
+                    val sx = sw * (decision.x / 1000f)
+                    val sy = sh * (decision.y / 1000f)
+                    val ex = sw * (decision.x2 / 1000f)
+                    val ey = sh * (decision.y2 / 1000f)
+                    performCustomSwipe(sx, sy, ex, ey) {
+                        waitForScreenChange(gen, beforeSig, 700L) {
+                            runVisionStep(gen, goal, stepIndex + 1, history, nextPlan)
+                        }
                     }
-                }
-            }
-
-            "tapxy" -> {
-                val dm = resources.displayMetrics
-                val x = dm.widthPixels * (decision.xPercent / 100f)
-                val y = dm.heightPixels * (decision.yPercent / 100f)
-                history.add("tapxy:${decision.xPercent},${decision.yPercent}")
-                VyronCursorOverlay.moveAndTap(this, x, y) {
-                    dispatchPhysicalTap(x, y)
-                    waitForScreenSettle(gen, snapshot.signature, maxWaitMs = 800L) {
-                        runAiStep(gen, goal, stepIndex + 1, history, nextPlan)
+                } else {
+                    performVisualSwipe(decision.direction) {
+                        waitForScreenChange(gen, beforeSig, 700L) {
+                            runVisionStep(gen, goal, stepIndex + 1, history, nextPlan)
+                        }
                     }
                 }
             }
 
             "dtap" -> {
-                val dm = resources.displayMetrics
-                val x = dm.widthPixels * (decision.xPercent / 100f)
-                val y = dm.heightPixels * (decision.yPercent / 100f)
-                history.add("dtap")
-                VyronCursorOverlay.moveAndTap(this, x, y) {
-                    dispatchDoubleTap(x, y) {
+                val px = sw * (decision.x / 1000f)
+                val py = sh * (decision.y / 1000f)
+                history.add("dtap(${decision.x},${decision.y})")
+                VyronCursorOverlay.moveAndTap(this, px, py) {
+                    dispatchDoubleTap(px, py) {
                         mainHandler.postDelayed({
-                            runAiStep(gen, goal, stepIndex + 1, history, nextPlan)
-                        }, 450L)
+                            runVisionStep(gen, goal, stepIndex + 1, history, nextPlan)
+                        }, 550L)
                     }
                 }
             }
 
             "tap" -> {
-                val node = snapshot.nodes[decision.targetId]
-                if (node == null) {
-                    history.add("NO_CHANGE:invalid_id_${decision.targetId}")
-                    runAiStep(gen, goal, stepIndex + 1, history, nextPlan)
-                    return
-                }
+                val px = sw * (decision.x / 1000f)
+                val py = sh * (decision.y / 1000f)
+                val localLabel = labelAtPoint(px.toInt(), py.toInt())
 
-                if (VyronEventBus.riskGateEnabled && isSensitiveLabel(node.label)) {
-                    VyronEventBus.pendingSensitiveTarget = node.label
-                    pendingRiskRect = node.rect
+                if (VyronEventBus.riskGateEnabled && (decision.isRisk || isSensitiveLabel(localLabel))) {
+                    val riskName = localLabel.ifBlank { decision.summary.ifBlank { "إجراء حساس" } }
+                    VyronEventBus.pendingSensitiveTarget = riskName
+                    pendingRiskX = px
+                    pendingRiskY = py
                     pendingRiskGoal = goal
                     pendingRiskPlan = nextPlan
                     pendingRiskHistory = history.toMutableList()
-                    VyronCursorOverlay.moveAndTap(
-                        context = this,
-                        x = node.rect.exactCenterX(),
-                        y = node.rect.exactCenterY(),
-                        isRiskWarning = true
-                    ) {
-                        report("درع الأمان: هل تؤكد «${node.label}»؟ قل (تأكيد) أو (إلغاء)", "تأكيد ${node.label}؟")
+                    VyronCursorOverlay.moveAndTap(this, px, py, isRiskWarning = true) {
+                        report("درع الأمان: هل تؤكد «$riskName»؟ قل (تأكيد) أو (إلغاء)", "تأكيد $riskName؟")
                         VyronEventBus.setExecuting(false)
                     }
                     return
                 }
 
-                val targetX = node.rect.exactCenterX()
-                val targetY = node.rect.exactCenterY()
-                VyronCursorOverlay.moveAndTap(this, targetX, targetY) {
-                    dispatchPhysicalTap(targetX, targetY)
-                    waitForScreenSettle(gen, snapshot.signature, maxWaitMs = 850L) { changed ->
-                        if (!changed) {
-                            // محاولة نقر برمجية احتياطية على نفس العنصر إذا لم يستجب اللمس
-                            val clickedBackup = tryAccessibilityClickAt(node.rect)
-                            if (clickedBackup) {
-                                waitForScreenSettle(gen, snapshot.signature, maxWaitMs = 600L) { changed2 ->
-                                    history.add(
-                                        if (changed2) "tap:${node.label.take(16)}"
-                                        else "NO_CHANGE:tap_${decision.targetId}"
-                                    )
-                                    runAiStep(gen, goal, stepIndex + 1, history, nextPlan)
-                                }
-                                return@waitForScreenSettle
-                            }
-                            history.add("NO_CHANGE:tap_${decision.targetId}")
-                        } else {
-                            history.add("tap:${node.label.take(16)}")
-                        }
-                        runAiStep(gen, goal, stepIndex + 1, history, nextPlan)
+                VyronCursorOverlay.moveAndTap(this, px, py) {
+                    dispatchPhysicalTap(px, py)
+                    waitForScreenChange(gen, beforeSig, 950L) { changed ->
+                        history.add(
+                            if (changed) "tap(${decision.x},${decision.y}:${decision.summary})"
+                            else "NO_CHANGE:tap(${decision.x},${decision.y})"
+                        )
+                        runVisionStep(gen, goal, stepIndex + 1, history, nextPlan)
                     }
                 }
             }
 
             "type" -> {
-                val node = snapshot.nodes[decision.targetId]
-                val targetRect = node?.rect ?: findEditableNode(findBestActiveRoot())?.let {
-                    val r = Rect()
-                    it.getBoundsInScreen(r)
-                    r
-                }
-
-                if (targetRect == null) {
-                    history.add("NO_CHANGE:no_input_box")
-                    runAiStep(gen, goal, stepIndex + 1, history, nextPlan)
-                    return
-                }
-
-                history.add("type:${decision.text.take(20)}")
-                typeVisuallyAtRect(gen, targetRect, decision.text, decision.submit) {
-                    waitForScreenSettle(
-                        gen,
-                        snapshot.signature,
-                        maxWaitMs = if (decision.submit) 1150L else 650L
-                    ) {
-                        runAiStep(gen, goal, stepIndex + 1, history, nextPlan)
+                val px = sw * (decision.x / 1000f)
+                val py = sh * (decision.y / 1000f)
+                history.add("type:${decision.text.take(22)}")
+                typeVisuallyAtPoint(gen, px, py, decision.text, decision.submit) {
+                    waitForScreenChange(gen, beforeSig, if (decision.submit) 1200L else 700L) {
+                        runVisionStep(gen, goal, stepIndex + 1, history, nextPlan)
                     }
                 }
             }
@@ -565,7 +610,11 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
         }
     }
 
-    /** فتح التطبيق بأسلوب بشري سريع ودقيق (بدون إضاعة ثوانٍ في انتظارات ثابتة) */
+    /**
+     * فتح التطبيق بأسلوب بشري مضمون:
+     * ينتظر تنفيذ اللمسة فعلياً قبل بدء مهلة الانتظار، ثم ينتظر حتى 3.2 ثانية لاكتمال تحميل التطبيق
+     * قبل تسليم التحكم للخطوة الثانية.
+     */
     private fun openAppHumanWay(gen: Int, rawAppName: String, onDone: () -> Unit) {
         if (gen != taskGeneration.get()) return
         val appInfo = resolveInstalledAppInfo(rawAppName)
@@ -573,115 +622,92 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
             if (appInfo != null) add(0, appInfo.displayLabel)
         }.distinct()
 
-        // إذا كان التطبيق مفتوحاً بالفعل، انتقل مباشرة للخطوة التالية
+        // إذا كان التطبيق مفتوحاً بالفعل في الواجهة ننتقل مباشرة للخطوة التالية
         val activePkg = currentForegroundPackage()
         if (appInfo != null && activePkg == appInfo.packageName.lowercase(Locale.ROOT)) {
             onDone()
             return
         }
 
-        // 1) هل أيقونة التطبيق ظاهرة على الشاشة الحالية؟
-        val currentRoot = findBestActiveRoot()
-        if (currentRoot != null && tapAppIconIfVisible(currentRoot, searchQueries, minTopY = 0)) {
-            report("فتحت ${appInfo?.displayLabel ?: rawAppName}", "فتحت $rawAppName")
-            waitForAppOpened(gen, appInfo?.packageName, maxWaitMs = 1100L, onDone = onDone)
+        if (!VyronEventBus.humanAppLaunch) {
+            launchByPackageFallback(appInfo, rawAppName)
+            waitForAppReady(gen, appInfo?.packageName, onDone)
             return
         }
 
-        if (!VyronEventBus.humanAppLaunch) {
-            if (launchByPackageFallback(appInfo, rawAppName)) {
-                waitForAppOpened(gen, appInfo?.packageName, maxWaitMs = 1100L, onDone = onDone)
-            } else {
-                onDone()
+        // 1) هل الأيقونة ظاهرة الآن على الشاشة؟
+        val currentRoot = findBestActiveRoot()
+        if (currentRoot != null && tapAppIconAsync(currentRoot, searchQueries, 0) {
+                report("فتحت ${appInfo?.displayLabel ?: rawAppName}", "فتحت $rawAppName")
+                waitForAppReady(gen, appInfo?.packageName, onDone)
             }
+        ) {
             return
         }
 
         // 2) الخروج للشاشة الرئيسية
-        val beforeHomeSig = captureSnapshot().signature
+        val beforeHome = currentSignature()
         performGlobalAction(GLOBAL_ACTION_HOME)
 
-        waitForScreenSettle(gen, beforeHomeSig, maxWaitMs = 650L) {
-            if (gen != taskGeneration.get()) return@waitForScreenSettle
+        waitForScreenChange(gen, beforeHome, 750L) {
+            if (gen != taskGeneration.get()) return@waitForScreenChange
             val homeRoot = findBestActiveRoot()
-            if (homeRoot != null && tapAppIconIfVisible(homeRoot, searchQueries, minTopY = 0)) {
-                report("فتحت ${appInfo?.displayLabel ?: rawAppName}", "فتحت $rawAppName")
-                waitForAppOpened(gen, appInfo?.packageName, maxWaitMs = 1100L, onDone = onDone)
-                return@waitForScreenSettle
+            if (homeRoot != null && tapAppIconAsync(homeRoot, searchQueries, 0) {
+                    report("فتحت ${appInfo?.displayLabel ?: rawAppName}", "فتحت $rawAppName")
+                    waitForAppReady(gen, appInfo?.packageName, onDone)
+                }
+            ) {
+                return@waitForScreenChange
             }
 
-            // 3) فتح درج التطبيقات بسرعة
-            val beforeDrawerSig = captureSnapshot().signature
+            // 3) فتح قائمة التطبيقات
+            val beforeDrawer = currentSignature()
             performVisualSwipe("up") {
-                waitForScreenSettle(gen, beforeDrawerSig, maxWaitMs = 650L) {
-                    if (gen != taskGeneration.get()) return@waitForScreenSettle
+                waitForScreenChange(gen, beforeDrawer, 750L) {
+                    if (gen != taskGeneration.get()) return@waitForScreenChange
                     val drawerRoot = findBestActiveRoot()
-                    if (drawerRoot != null && tapAppIconIfVisible(drawerRoot, searchQueries, minTopY = 0)) {
-                        report("فتحت ${appInfo?.displayLabel ?: rawAppName}", "فتحت $rawAppName")
-                        waitForAppOpened(gen, appInfo?.packageName, maxWaitMs = 1100L, onDone = onDone)
-                        return@waitForScreenSettle
+                    if (drawerRoot != null && tapAppIconAsync(drawerRoot, searchQueries, 0) {
+                            report("فتحت ${appInfo?.displayLabel ?: rawAppName}", "فتحت $rawAppName")
+                            waitForAppReady(gen, appInfo?.packageName, onDone)
+                        }
+                    ) {
+                        return@waitForScreenChange
                     }
 
-                    // 4) البحث السريع داخل درج التطبيقات
+                    // 4) البحث في شريط درج التطبيقات
                     val searchNode = drawerRoot?.let { findLauncherSearchNode(it) }
                     val typeLabel = appInfo?.displayLabel ?: rawAppName
-
                     if (searchNode != null) {
-                        val searchRect = Rect()
-                        searchNode.getBoundsInScreen(searchRect)
-                        typeVisuallyAtRect(gen, searchRect, typeLabel, submit = false) {
+                        val r = Rect()
+                        searchNode.getBoundsInScreen(r)
+                        typeVisuallyAtPoint(gen, r.exactCenterX(), r.exactCenterY(), typeLabel, submit = false) {
                             mainHandler.postDelayed({
                                 if (gen != taskGeneration.get()) return@postDelayed
                                 val resultsRoot = findBestActiveRoot()
-                                val tapped = resultsRoot != null &&
-                                    tapAppIconIfVisible(resultsRoot, searchQueries, minTopY = searchRect.bottom)
-                                if (tapped) {
+                                val found = resultsRoot != null && tapAppIconAsync(resultsRoot, searchQueries, r.bottom) {
                                     report("فتحت $typeLabel", "فتحت $rawAppName")
-                                    waitForAppOpened(gen, appInfo?.packageName, maxWaitMs = 1100L, onDone = onDone)
-                                } else {
+                                    waitForAppReady(gen, appInfo?.packageName, onDone)
+                                }
+                                if (!found) {
                                     launchByPackageFallback(appInfo, rawAppName)
-                                    waitForAppOpened(gen, appInfo?.packageName, maxWaitMs = 1000L, onDone = onDone)
+                                    waitForAppReady(gen, appInfo?.packageName, onDone)
                                 }
                             }, 550L)
                         }
                     } else {
                         launchByPackageFallback(appInfo, rawAppName)
-                        waitForAppOpened(gen, appInfo?.packageName, maxWaitMs = 1000L, onDone = onDone)
+                        waitForAppReady(gen, appInfo?.packageName, onDone)
                     }
                 }
             }
         }
     }
 
-    private fun waitForAppOpened(
-        gen: Int,
-        expectedPackage: String?,
-        maxWaitMs: Long,
-        onDone: () -> Unit
-    ) {
-        if (expectedPackage.isNullOrBlank()) {
-            mainHandler.postDelayed({ if (gen == taskGeneration.get()) onDone() }, 550L)
-            return
-        }
-        val start = System.currentTimeMillis()
-        fun check() {
-            if (gen != taskGeneration.get()) return
-            val cur = currentForegroundPackage()
-            if (cur == expectedPackage.lowercase(Locale.ROOT) ||
-                System.currentTimeMillis() - start >= maxWaitMs
-            ) {
-                mainHandler.postDelayed({ if (gen == taskGeneration.get()) onDone() }, 250L)
-            } else {
-                mainHandler.postDelayed({ check() }, 180L)
-            }
-        }
-        mainHandler.postDelayed({ check() }, 250L)
-    }
-
-    private fun tapAppIconIfVisible(
+    private fun tapAppIconAsync(
         root: AccessibilityNodeInfo,
         queries: List<String>,
-        minTopY: Int
+        minTopY: Int,
+        onTapped: () -> Unit
     ): Boolean {
         val node = findBestNodeByQueries(root, queries, excludeEditable = true, minTopY = minTopY)
             ?: return false
@@ -691,113 +717,82 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
 
         VyronCursorOverlay.moveAndTap(this, rect.exactCenterX(), rect.exactCenterY()) {
             dispatchPhysicalTap(rect.exactCenterX(), rect.exactCenterY())
+            onTapped()
         }
         return true
     }
 
-    private fun findLauncherSearchNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        val searchHints = listOf(
-            "بحث", "البحث", "search", "finder", "app_search", "search_src_text", "search_bar"
-        )
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
-        var fallbackEditable: AccessibilityNodeInfo? = null
-
-        while (queue.isNotEmpty()) {
-            val node = queue.removeFirst()
-            if (node.isVisibleToUser) {
-                val r = Rect()
-                node.getBoundsInScreen(r)
-                if (!r.isEmpty && r.top < resources.displayMetrics.heightPixels * 0.45f) {
-                    val t = normalizeArabic(node.text?.toString() ?: "")
-                    val d = normalizeArabic(node.contentDescription?.toString() ?: "")
-                    val id = (node.viewIdResourceName ?: "").lowercase(Locale.ROOT)
-                    if (searchHints.any { h -> t.contains(h) || d.contains(h) || id.contains(h) }) {
-                        return node
-                    }
-                    if (node.isEditable && fallbackEditable == null) {
-                        fallbackEditable = node
-                    }
-                }
-            }
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let { queue.add(it) }
+    /** انتظار اكتمال فتح التطبيق وتحميل واجهته الأولى قبل المتابعة للخطوة التالية */
+    private fun waitForAppReady(gen: Int, expectedPkg: String?, onDone: () -> Unit) {
+        val target = expectedPkg?.lowercase(Locale.ROOT) ?: ""
+        val startMs = System.currentTimeMillis()
+        fun check() {
+            if (gen != taskGeneration.get()) return
+            val elapsed = System.currentTimeMillis() - startMs
+            val curPkg = currentForegroundPackage()
+            val appInFront = target.isNotEmpty() && curPkg == target
+            if (appInFront || elapsed >= 3200L) {
+                // مهلة قصيرة لاستقرار أول إطار بعد ظهور حزمة التطبيق
+                mainHandler.postDelayed({
+                    if (gen == taskGeneration.get()) onDone()
+                }, 700L)
+            } else {
+                mainHandler.postDelayed({ check() }, 200L)
             }
         }
-        return fallbackEditable
+        mainHandler.postDelayed({ check() }, 350L)
     }
 
-    private fun launchByPackageFallback(appInfo: InstalledAppInfo?, rawAppName: String): Boolean {
-        if (appInfo != null) {
-            val launch = packageManager.getLaunchIntentForPackage(appInfo.packageName)
-            if (launch != null) {
-                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                startActivity(launch)
-                report("فتحت ${appInfo.displayLabel}", "فتحت $rawAppName")
-                return true
-            }
-        }
-        report("لم أجد تطبيقاً باسم «$rawAppName»", "لم أجده")
-        return false
-    }
-
-    private fun runLocalFallback(gen: Int, original: String, norm: String) {
-        val root = findBestActiveRoot()
-        val writePrefixes = listOf("اكتب له ", "اكتب تعليق ", "اكتب ", "سجل ")
-        for (p in writePrefixes) {
-            if (norm.startsWith(p)) {
-                val txt = stripOriginalPrefix(original, p)
-                val editable = findEditableNode(root)
-                if (editable != null) {
-                    val r = Rect()
-                    editable.getBoundsInScreen(r)
-                    typeVisuallyAtRect(gen, r, txt, submit = false) { finishTask(gen) }
-                    return
-                }
-            }
-        }
-
-        if (root != null) {
-            val targetNode = findBestNodeByQueries(root, listOf(norm, original))
-            if (targetNode != null) {
-                val r = Rect()
-                targetNode.getBoundsInScreen(r)
-                VyronCursorOverlay.moveAndTap(this, r.exactCenterX(), r.exactCenterY()) {
-                    dispatchPhysicalTap(r.exactCenterX(), r.exactCenterY())
-                    report("ضغطت على: $original", "تم")
-                    finishTask(gen)
-                }
-                return
-            }
-        }
-
-        report("أضف مفتاح الذكاء واختبره في الإعدادات لتنفيذ: «$original»", "أضف مفتاح الذكاء")
-        finishTask(gen)
-    }
-
-    /** كتابة بشرية مرئية وسريعة بدون تأخير زائد ولا نقرات عشوائية على الكيبورد */
-    private fun typeVisuallyAtRect(
+    private fun waitForScreenChange(
         gen: Int,
-        rect: Rect,
+        previousSignature: String,
+        maxWaitMs: Long,
+        onSettled: (changed: Boolean) -> Unit
+    ) {
+        val startMs = System.currentTimeMillis()
+        fun poll() {
+            if (gen != taskGeneration.get()) return
+            val elapsed = System.currentTimeMillis() - startMs
+            val nowSig = currentSignature()
+            if (nowSig != previousSignature && nowSig != "empty") {
+                mainHandler.postDelayed({
+                    if (gen == taskGeneration.get()) onSettled(true)
+                }, 260L)
+            } else if (elapsed >= maxWaitMs) {
+                onSettled(false)
+            } else {
+                mainHandler.postDelayed({ poll() }, 200L)
+            }
+        }
+        mainHandler.postDelayed({ poll() }, 260L)
+    }
+
+    private fun currentSignature(): String {
+        val (sw, sh) = getRealScreenSize()
+        return VyronScreenCompressor.capture(findBestActiveRoot(), sw, sh).signature
+    }
+
+    private fun typeVisuallyAtPoint(
+        gen: Int,
+        px: Float,
+        py: Float,
         text: String,
         submit: Boolean,
         onDone: () -> Unit
     ) {
         if (gen != taskGeneration.get()) return
-        VyronCursorOverlay.moveAndTap(this, rect.exactCenterX(), rect.exactCenterY()) {
-            dispatchPhysicalTap(rect.exactCenterX(), rect.exactCenterY())
-
-            // انتظار ذكي قصير حتى يصبح حقل الكتابة جاهزاً (يفحص كل 120ms)
+        VyronCursorOverlay.moveAndTap(this, px, py) {
+            dispatchPhysicalTap(px, py)
             fun waitForInput(attempt: Int) {
                 if (gen != taskGeneration.get()) return
                 val field = findEditableNode(findBestActiveRoot())
-                if (field != null || attempt >= 4) {
+                if (field != null || attempt >= 5) {
                     typeSmoothChunks(gen, text, 1, submit, onDone)
                 } else {
-                    mainHandler.postDelayed({ waitForInput(attempt + 1) }, 120L)
+                    mainHandler.postDelayed({ waitForInput(attempt + 1) }, 140L)
                 }
             }
-            mainHandler.postDelayed({ waitForInput(0) }, 180L)
+            mainHandler.postDelayed({ waitForInput(0) }, 220L)
         }
     }
 
@@ -830,7 +825,7 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
         if (endIdx < fullText.length) {
             val delay = when (VyronEventBus.typingSpeed) {
                 "ultra" -> 14L
-                "normal" -> 44L
+                "normal" -> 42L
                 else -> 22L
             }
             mainHandler.postDelayed({
@@ -840,92 +835,31 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
             if (submit) {
                 mainHandler.postDelayed({
                     if (gen != taskGeneration.get()) return@postDelayed
-                    submitFocusedField(field, fullText, onDone)
-                }, 180L)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                    }
+                    onDone()
+                }, 200L)
             } else {
                 onDone()
             }
         }
     }
 
-    /** إرسال/تنفيذ البحث بدقة عبر IME_ENTER أو مطابقة أول اقتراح مطابق بدون النقر العشوائي على زاوية الشاشة */
-    private fun submitFocusedField(
-        field: AccessibilityNodeInfo,
-        typedText: String,
-        onDone: () -> Unit
-    ) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val entered = field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-            if (entered) {
-                onDone()
-                return
-            }
-        }
-
-        // خطة بديلة ذكية: البحث عن زر إرسال/بحث صريح أو اقتراح مطابق تماماً للنص المكتوب
-        val root = findBestActiveRoot()
-        if (root != null) {
-            val exactSuggestion = findBestNodeByQueries(
-                root,
-                listOf(typedText, "بحث", "إرسال", "send"),
-                excludeEditable = true
-            )
-            if (exactSuggestion != null) {
-                val r = Rect()
-                exactSuggestion.getBoundsInScreen(r)
-                if (!r.isEmpty) {
-                    VyronCursorOverlay.moveAndTap(this, r.exactCenterX(), r.exactCenterY()) {
-                        dispatchPhysicalTap(r.exactCenterX(), r.exactCenterY())
-                        onDone()
-                    }
-                    return
-                }
-            }
-        }
-        onDone()
-    }
-
-    private fun tryAccessibilityClickAt(targetRect: Rect): Boolean {
-        val root = findBestActiveRoot() ?: return false
-        val cx = targetRect.centerX()
-        val cy = targetRect.centerY()
-        var bestNode: AccessibilityNodeInfo? = null
-        var bestArea = Int.MAX_VALUE
-
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
-        while (queue.isNotEmpty()) {
-            val node = queue.removeFirst()
-            if (node.isVisibleToUser && node.isClickable) {
-                val r = Rect()
-                node.getBoundsInScreen(r)
-                if (r.contains(cx, cy)) {
-                    val area = r.width() * r.height()
-                    if (area < bestArea) {
-                        bestArea = area
-                        bestNode = node
-                    }
-                }
-            }
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let { queue.add(it) }
-            }
-        }
-        return bestNode?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
-    }
-
     private fun performVisualSwipe(direction: String, onDone: () -> Unit) {
-        val dm = resources.displayMetrics
-        val w = dm.widthPixels.toFloat()
-        val h = dm.heightPixels.toFloat()
-
+        val (sw, sh) = getRealScreenSize()
+        val w = sw.toFloat()
+        val h = sh.toFloat()
         val (sx, sy, ex, ey) = when (direction) {
             "up" -> floatArrayOf(w * 0.5f, h * 0.74f, w * 0.5f, h * 0.22f)
             "down" -> floatArrayOf(w * 0.5f, h * 0.26f, w * 0.5f, h * 0.76f)
             "right" -> floatArrayOf(w * 0.18f, h * 0.5f, w * 0.82f, h * 0.5f)
             else -> floatArrayOf(w * 0.82f, h * 0.5f, w * 0.18f, h * 0.5f)
         }
+        performCustomSwipe(sx, sy, ex, ey, onDone)
+    }
 
+    private fun performCustomSwipe(sx: Float, sy: Float, ex: Float, ey: Float, onDone: () -> Unit) {
         VyronCursorOverlay.animateSwipe(this, sx, sy, ex, ey)
         val path = Path().apply {
             moveTo(sx, sy)
@@ -933,7 +867,7 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 260L)
         dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
-        mainHandler.postDelayed(onDone, 300L)
+        mainHandler.postDelayed(onDone, 310L)
     }
 
     private fun dispatchPhysicalTap(x: Float, y: Float): Boolean {
@@ -952,23 +886,50 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
 
     private fun finishTask(gen: Int) {
         if (gen != taskGeneration.get()) return
-        VyronCursorOverlay.scheduleHide(650L)
+        VyronCursorOverlay.scheduleHide(600L)
         mainHandler.postDelayed({
             if (gen == taskGeneration.get()) {
                 VyronEventBus.setExecuting(false)
             }
-        }, 280L)
+        }, 300L)
     }
 
     private fun clearPendingRisk() {
         VyronEventBus.pendingSensitiveTarget = null
-        pendingRiskRect = null
         pendingRiskGoal = null
         pendingRiskPlan = ""
         pendingRiskHistory.clear()
     }
 
+    private fun labelAtPoint(x: Int, y: Int): String {
+        val root = findBestActiveRoot() ?: return ""
+        var best = ""
+        var bestArea = Int.MAX_VALUE
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val n = queue.removeFirst()
+            if (n.isVisibleToUser) {
+                val r = Rect()
+                n.getBoundsInScreen(r)
+                if (r.contains(x, y)) {
+                    val txt = (n.text?.toString() ?: n.contentDescription?.toString() ?: "").trim()
+                    val area = r.width() * r.height()
+                    if (txt.isNotEmpty() && area < bestArea) {
+                        bestArea = area
+                        best = txt
+                    }
+                }
+            }
+            for (i in 0 until n.childCount) {
+                n.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return best
+    }
+
     private fun isSensitiveLabel(label: String): Boolean {
+        if (label.isBlank()) return false
         val norm = normalizeArabic(label)
         return sensitiveKeywords.any { norm.contains(normalizeArabic(it)) }
     }
@@ -983,11 +944,53 @@ class VyronAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLis
         for (win in allWindows.sortedByDescending { it.layer }) {
             if (win.type == AccessibilityWindowInfo.TYPE_APPLICATION) {
                 val root = win.root ?: continue
-                val pkg = root.packageName?.toString() ?: ""
-                if (pkg != "com.vyron.vyron") return root
+                if ((root.packageName?.toString() ?: "") != "com.vyron.vyron") return root
             }
         }
         return active
+    }
+
+    private fun findLauncherSearchNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val (_, sh) = getRealScreenSize()
+        val searchHints = listOf("بحث", "البحث", "search", "finder", "app_search", "search_src_text", "search_bar")
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var fallbackEditable: AccessibilityNodeInfo? = null
+
+        while (queue.isNotEmpty()) {
+            val node = queue.removeFirst()
+            if (node.isVisibleToUser) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (!r.isEmpty && r.top < sh * 0.45f) {
+                    val t = normalizeArabic(node.text?.toString() ?: "")
+                    val d = normalizeArabic(node.contentDescription?.toString() ?: "")
+                    val id = (node.viewIdResourceName ?: "").lowercase(Locale.ROOT)
+                    if (searchHints.any { h -> t.contains(h) || d.contains(h) || id.contains(h) }) {
+                        return node
+                    }
+                    if (node.isEditable && fallbackEditable == null) fallbackEditable = node
+                }
+            }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return fallbackEditable
+    }
+
+    private fun launchByPackageFallback(appInfo: InstalledAppInfo?, rawAppName: String): Boolean {
+        if (appInfo != null) {
+            val launch = packageManager.getLaunchIntentForPackage(appInfo.packageName)
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(launch)
+                report("فتحت ${appInfo.displayLabel}", "فتحت $rawAppName")
+                return true
+            }
+        }
+        report("لم أجد تطبيقاً باسم «$rawAppName»", "لم أجده")
+        return false
     }
 
     private fun buildAppQueries(raw: String): List<String> {

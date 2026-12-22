@@ -12,17 +12,26 @@ import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 
 data class VyronAiDecision(
-    val action: String, // tap | type | open | swipe | dtap | tapxy | back | home | wait | done | error
-    val targetId: Int = -1,
+    val action: String, // tap | type | open | swipe | dtap | back | home | wait | done | error
+    val x: Int = 500,   // 0..1000 إحداثية بصرية أفقية حقيقية
+    val y: Int = 500,   // 0..1000 إحداثية بصرية عمودية حقيقية
+    val x2: Int = -1,
+    val y2: Int = -1,
     val text: String = "",
     val submit: Boolean = false,
     val direction: String = "up",
-    val xPercent: Int = 50,
-    val yPercent: Int = 50,
+    val isRisk: Boolean = false,
     val summary: String = "",
-    val planNote: String = "",
+    val remainingPlan: String = "",
     val modelUsed: String = "",
     val tokensUsed: Int = 0
+)
+
+data class VoiceFilterResult(
+    val accepted: Boolean,
+    val command: String = "",
+    val tokens: Int = 0,
+    val model: String = ""
 )
 
 data class ApiTestResult(
@@ -33,21 +42,20 @@ data class ApiTestResult(
 
 object VyronAiPlanner {
 
-    private const val CACHE_PREFS = "vyron_planner_cache_v3"
+    private const val CACHE_PREFS = "vyron_planner_cache_v5"
     private const val PROVIDER_STUDIO = "ai_studio"
     private const val PROVIDER_VERTEX_V1 = "vertex_v1"
     private const val PROVIDER_VERTEX_BETA = "vertex_v1beta1"
 
-    private val STUDIO_FALLBACK_MODELS = listOf(
-        "gemini-2.5-flash-lite",
+    private val STUDIO_VISION_FALLBACK = listOf(
         "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
         "gemini-3-flash-preview"
     )
 
-    private val VERTEX_FALLBACK_MODELS = listOf(
-        "gemini-2.5-flash-lite",
+    private val VERTEX_FALLBACK = listOf(
         "gemini-2.5-flash",
-        "gemini-3-flash-preview"
+        "gemini-2.5-flash-lite"
     )
 
     private val modelCooldownUntil = ConcurrentHashMap<String, Long>()
@@ -59,23 +67,22 @@ object VyronAiPlanner {
     @Volatile
     private var cachedModels: List<String> = emptyList()
 
-    private const val SYSTEM_PROMPT =
-        "You are Vyron, a precise Android phone agent. Return ONLY 1 JSON object, zero markdown.\n" +
-        "Screen format: ID|Type(I=input,B=button/card,B*=selected,T=title)|x%,y%|Label.\n" +
+    private const val VISION_SYSTEM_PROMPT =
+        "You are Vyron, a Skydive-grade Android visual agent. Look carefully at the REAL phone screenshot and return ONLY 1 JSON object.\n" +
+        "Coordinate system: x and y are integers 0..1000 relative to the screenshot (0,0=top-left, 1000,1000=bottom-right).\n" +
         "Actions:\n" +
-        "{\"a\":\"open\",\"v\":\"AppName\",\"p\":\"next step\",\"s\":\"فتح التطبيق\"}\n" +
-        "{\"a\":\"tap\",\"i\":ID,\"p\":\"next step\",\"s\":\"وصف قصير\"}\n" +
-        "{\"a\":\"type\",\"i\":ID,\"t\":\"text\",\"g\":1,\"p\":\"next step\",\"s\":\"كتابة\"} (g=1 submit/search, g=0 keep)\n" +
-        "{\"a\":\"swipe\",\"d\":\"up|down|left|right\",\"p\":\"next step\",\"s\":\"تمرير\"} (up=scroll down/next video)\n" +
-        "{\"a\":\"tapxy\",\"x\":50,\"y\":22,\"p\":\"reveal controls\",\"s\":\"إظهار التحكم\"} (use to reveal hidden video player buttons)\n" +
-        "{\"a\":\"dtap\",\"x\":50,\"y\":50,\"p\":\"like\",\"s\":\"إعجاب\"}\n" +
-        "{\"a\":\"back\",\"p\":\"next\",\"s\":\"رجوع\"} | {\"a\":\"home\",\"p\":\"next\",\"s\":\"الرئيسية\"} | {\"a\":\"wait\",\"p\":\"loading\",\"s\":\"انتظار\"} | {\"a\":\"done\",\"p\":\"complete\",\"s\":\"تم\"}\n" +
-        "STRICT RULES:\n" +
-        "1. NEVER guess random IDs. Read labels & y% carefully. Ignore old search history when a real input box (I) exists.\n" +
-        "2. If user wants an app != current App, emit open FIRST.\n" +
-        "3. YouTube channel latest video: search name -> tap CHANNEL card (shows subscribers/مشترك/@) -> tap Videos/الفيديوهات tab -> tap FIRST video below tab -> if user asked fullscreen/landscape, tap video player (tapxy 50,22) if fullscreen button isn't visible, then tap Fullscreen/تكبير الشاشة/ملء الشاشة.\n" +
-        "4. Only emit done AFTER EVERY part of the user's Goal is visibly finished on screen.\n" +
-        "5. If Done ends with NO_CHANGE, NEVER tap the same ID again; choose a different element, swipe, or tapxy."
+        "{\"a\":\"open\",\"v\":\"AppName\",\"p\":\"remaining steps\",\"s\":\"فتح التطبيق\"} (Use FIRST if user wants an app NOT currently open)\n" +
+        "{\"a\":\"tap\",\"x\":500,\"y\":120,\"r\":0,\"p\":\"remaining steps\",\"s\":\"وصف عربي قصير\"} (set r=1 ONLY for irreversible Send/Delete/Pay/Call)\n" +
+        "{\"a\":\"type\",\"x\":450,\"y\":85,\"t\":\"exact text\",\"g\":1,\"p\":\"remaining steps\",\"s\":\"كتابة\"} (x,y=exact center of visible search/input box; g=1 submit/search, g=0 keep)\n" +
+        "{\"a\":\"swipe\",\"d\":\"up|down|left|right\",\"p\":\"remaining steps\",\"s\":\"تمرير\"} (up=scroll down/next video; down=scroll up/reveal top bar)\n" +
+        "{\"a\":\"dtap\",\"x\":500,\"y\":500,\"p\":\"remaining steps\",\"s\":\"إعجاب\"}\n" +
+        "{\"a\":\"back\",\"p\":\"remaining\",\"s\":\"رجوع\"} | {\"a\":\"home\",\"p\":\"remaining\",\"s\":\"الرئيسية\"} | {\"a\":\"wait\",\"p\":\"loading\",\"s\":\"انتظار\"} | {\"a\":\"done\",\"p\":\"\",\"s\":\"تم\"}\n" +
+        "CRITICAL RULES:\n" +
+        "1. TRUST YOUR EYES ON THE SCREENSHOT. If a search bar or bottom bar is scrolled away/hidden, swipe 'down' to reveal it—NEVER tap an invisible spot!\n" +
+        "2. Tap the EXACT visual center of icons/cards you clearly see. Do NOT tap old search history items when typing a new query.\n" +
+        "3. YouTube channel latest video: open YouTube -> tap visible Search icon -> type channel name (g=1) -> tap the CHANNEL card (circular avatar/subscribers) -> tap 'الفيديوهات'/'Videos' tab -> tap the FIRST video card -> if fullscreen/landscape requested, tap center of video player to reveal controls, then tap the Fullscreen square icon at bottom-right of the video player.\n" +
+        "4. Multi-step discipline: put ALL unfinished sub-goals inside 'p'. Emit 'done' ONLY when 'p' is empty and EVERY part of Goal is visibly done on the screenshot.\n" +
+        "5. If the app is still showing a loading spinner/splash, emit 'wait'. If History shows NO_CHANGE, NEVER repeat the exact same tap."
 
     private fun buildEndpoint(provider: String, model: String, apiKey: String): String {
         val encodedKey = URLEncoder.encode(apiKey.trim(), "UTF-8")
@@ -114,57 +121,50 @@ object VyronAiPlanner {
             cachedModels = savedModels
         } else {
             cachedProvider = PROVIDER_STUDIO
-            cachedModels = STUDIO_FALLBACK_MODELS
+            cachedModels = STUDIO_VISION_FALLBACK
         }
     }
 
     fun testConnection(context: Context, rawKey: String): ApiTestResult {
         val apiKey = rawKey.trim()
-        if (apiKey.isEmpty()) {
-            return ApiTestResult(false, "أدخل مفتاح API أولاً")
-        }
+        if (apiKey.isEmpty()) return ApiTestResult(false, "أدخل مفتاح API أولاً")
 
         modelCooldownUntil.clear()
         var studioError = ""
 
         val discovery = fetchAiStudioModels(apiKey)
-        val studioCandidates = if (discovery.models.isNotEmpty()) {
-            discovery.models
-        } else {
-            STUDIO_FALLBACK_MODELS
-        }
-
+        val candidates = if (discovery.models.isNotEmpty()) discovery.models else STUDIO_VISION_FALLBACK
         if (discovery.errorMessage.isNotBlank()) {
             studioError = "AI Studio (${discovery.httpCode}): ${discovery.errorMessage}"
         }
 
         if (!discovery.authFailed) {
-            for (model in studioCandidates) {
-                val res = executeHttpCall(
+            for (model in candidates) {
+                val res = executeMultimodalCall(
                     provider = PROVIDER_STUDIO,
                     model = model,
                     apiKey = apiKey,
-                    promptText = "Reply with OK",
-                    maxOutputTokens = 24,
+                    parts = JSONArray().put(JSONObject().put("text", "Reply OK")),
+                    maxOutputTokens = 20,
                     jsonMode = false
                 )
                 when (res.status) {
                     CallStatus.SUCCESS -> {
-                        val ordered = listOf(model) + studioCandidates.filter { it != model }
+                        val ordered = listOf(model) + candidates.filter { it != model }
                         saveCache(context, PROVIDER_STUDIO, ordered)
                         VyronEventBus.recordAiUsage(context, model, res.tokens)
                         return ApiTestResult(
                             ok = true,
-                            message = "تم الاتصال بنجاح عبر Google AI Studio المجاني — الذكاء الهجين مفعّل الآن",
+                            message = "تم الاتصال بنجاح عبر Google AI Studio — محرك الرؤية والصوت جاهز",
                             model = model
                         )
                     }
                     CallStatus.RATE_LIMITED -> {
-                        val ordered = listOf(model) + studioCandidates.filter { it != model }
+                        val ordered = listOf(model) + candidates.filter { it != model }
                         saveCache(context, PROVIDER_STUDIO, ordered)
                         return ApiTestResult(
                             ok = true,
-                            message = "المفتاح متصل عبر Google AI Studio (ضغط مؤقت، سيتبدّل النموذج تلقائياً)",
+                            message = "المفتاح متصل عبر Google AI Studio (ضغط مؤقت، سيتبدّل تلقائياً)",
                             model = model
                         )
                     }
@@ -184,97 +184,169 @@ object VyronAiPlanner {
         var vertexError = ""
         if (apiKey.startsWith("AQ.")) {
             for (provider in listOf(PROVIDER_VERTEX_V1, PROVIDER_VERTEX_BETA)) {
-                for (model in VERTEX_FALLBACK_MODELS) {
-                    val res = executeHttpCall(
+                for (model in VERTEX_FALLBACK) {
+                    val res = executeMultimodalCall(
                         provider = provider,
                         model = model,
                         apiKey = apiKey,
-                        promptText = "Reply with OK",
-                        maxOutputTokens = 24,
+                        parts = JSONArray().put(JSONObject().put("text", "Reply OK")),
+                        maxOutputTokens = 20,
                         jsonMode = false
                     )
-                    when (res.status) {
-                        CallStatus.SUCCESS -> {
-                            val ordered = listOf(model) + VERTEX_FALLBACK_MODELS.filter { it != model }
-                            saveCache(context, provider, ordered)
-                            VyronEventBus.recordAiUsage(context, model, res.tokens)
-                            return ApiTestResult(
-                                ok = true,
-                                message = "تم الاتصال بنجاح عبر Vertex AI — الذكاء الهجين مفعّل الآن",
-                                model = model
-                            )
-                        }
-                        CallStatus.AUTH_ERROR -> {
-                            vertexError = "Vertex AI (${res.httpCode}): ${res.errorMessage}"
-                            break
-                        }
-                        else -> {
-                            if (vertexError.isEmpty() && res.errorMessage.isNotBlank()) {
-                                vertexError = "Vertex AI (${res.httpCode}): ${res.errorMessage}"
-                            }
-                        }
+                    if (res.status == CallStatus.SUCCESS) {
+                        val ordered = listOf(model) + VERTEX_FALLBACK.filter { it != model }
+                        saveCache(context, provider, ordered)
+                        VyronEventBus.recordAiUsage(context, model, res.tokens)
+                        return ApiTestResult(
+                            ok = true,
+                            message = "تم الاتصال بنجاح عبر Vertex AI — محرك الرؤية والصوت جاهز",
+                            model = model
+                        )
+                    } else if (res.status == CallStatus.AUTH_ERROR) {
+                        vertexError = "Vertex AI (${res.httpCode}): ${res.errorMessage}"
+                        break
                     }
                 }
                 if (vertexError.isNotEmpty()) break
             }
         }
 
-        val finalReason = when {
-            studioError.isNotEmpty() -> studioError
-            vertexError.isNotEmpty() -> vertexError
-            else -> "تعذّر الاتصال بخوادم Google، تحقق من الإنترنت والمفتاح"
-        }
-        return ApiTestResult(false, "فشل التحقق: $finalReason")
+        val reason = studioError.ifEmpty { vertexError.ifEmpty { "تعذّر الاتصال بخوادم Google" } }
+        return ApiTestResult(false, "فشل التحقق: $reason")
     }
 
-    fun planNextStep(
+    /** فهم الصوت الخام مباشرة عبر Gemini Audio وتصفية الضوضاء وكلام الفيديوهات */
+    fun transcribeAndFilterVoice(
+        context: Context,
+        wavBase64: String,
+        mediaPlaying: Boolean,
+        forceAccept: Boolean
+    ): VoiceFilterResult {
+        val apiKey = VyronEventBus.geminiApiKey.trim()
+        if (apiKey.isEmpty()) return VoiceFilterResult(false)
+
+        loadCacheIfNeeded(context)
+
+        val routinesHint = VyronEventBus.routines
+            .take(6)
+            .joinToString(", ") { it.trigger }
+
+        val instruction = buildString {
+            append("Listen to this Arabic/English phone user audio and return ONLY JSON: {\"ok\":1,\"c\":\"clean command\"} or {\"ok\":0,\"c\":\"\"}.\n")
+            if (forceAccept) {
+                append("User intentionally opened command bar: transcribe the phone command cleanly into 'c' with ok=1 unless silent/noise.\n")
+            } else if (mediaPlaying) {
+                append("IMPORTANT: Video/TikTok/YouTube media audio is playing! Set ok=0 for ANY video speech, music, or narration. Set ok=1 ONLY if the user clearly addresses the assistant ('فايرون'/'يا فايرون') OR issues a crisp direct phone-control command clearly spoken to the device; strip the wake word 'فايرون' from 'c'.\n")
+            } else {
+                append("Set ok=1 ONLY if the speaker gives an actionable phone command (open app, search, channel, scroll, like, comment, write, call, back, confirm/cancel, or user shortcut). Strip wake word 'فايرون' if present. Set ok=0 for casual conversation with other people, background TV, coughing, or unclear noise.\n")
+            }
+            if (routinesHint.isNotBlank()) {
+                append("User shortcuts: $routinesHint.\n")
+            }
+            append("Preserve exact channel/person/app names accurately (Arabic or English).")
+        }
+
+        val parts = JSONArray()
+            .put(JSONObject().put("text", instruction))
+            .put(
+                JSONObject().put(
+                    "inlineData",
+                    JSONObject()
+                        .put("mimeType", "audio/wav")
+                        .put("data", wavBase64)
+                )
+            )
+
+        val provider = cachedProvider.ifEmpty { PROVIDER_STUDIO }
+        val baseModels = if (cachedModels.isNotEmpty()) cachedModels else STUDIO_VISION_FALLBACK
+        // للصوت نفضّل flash-lite أولاً (أسرع وأقل توكن) ثم flash
+        val audioModels = baseModels.sortedBy { if (it.contains("flash-lite", true)) 0 else 1 }
+        val now = System.currentTimeMillis()
+
+        for (model in audioModels) {
+            if (now < (modelCooldownUntil[model] ?: 0L)) continue
+            val res = executeMultimodalCall(
+                provider = provider,
+                model = model,
+                apiKey = apiKey,
+                parts = parts,
+                maxOutputTokens = 96,
+                jsonMode = true
+            )
+            when (res.status) {
+                CallStatus.SUCCESS -> {
+                    VyronEventBus.recordAiUsage(context, model, res.tokens)
+                    return parseVoiceJson(res.rawText, model, res.tokens)
+                }
+                CallStatus.RATE_LIMITED -> {
+                    modelCooldownUntil[model] = System.currentTimeMillis() + 65_000L
+                }
+                CallStatus.MODEL_UNAVAILABLE -> {
+                    modelCooldownUntil[model] = System.currentTimeMillis() + 20 * 60_000L
+                }
+                else -> break
+            }
+        }
+        return VoiceFilterResult(false)
+    }
+
+    /** التخطيط البصري المباشر من لقطة الشاشة الحقيقية (مستوى Skydive) */
+    fun planNextStepWithVision(
         context: Context,
         goal: String,
-        snapshot: ScreenSnapshot,
+        screenshotBase64: String?,
+        currentApp: String,
+        fallbackTextSnapshot: String,
         recentHistory: List<String>,
-        currentPlanNote: String
+        remainingPlan: String,
+        isLandscape: Boolean
     ): VyronAiDecision {
         val apiKey = VyronEventBus.geminiApiKey.trim()
         if (apiKey.isEmpty()) {
-            return VyronAiDecision(
-                action = "error",
-                summary = "أضف مفتاح الذكاء في الإعدادات أولاً"
-            )
+            return VyronAiDecision(action = "error", summary = "أضف مفتاح الذكاء في الإعدادات أولاً")
         }
 
         loadCacheIfNeeded(context)
 
-        val historyText = if (recentHistory.isEmpty()) {
-            "none"
-        } else {
-            recentHistory.takeLast(5).joinToString(" -> ")
+        val historyText = if (recentHistory.isEmpty()) "none" else recentHistory.takeLast(5).joinToString(" -> ")
+        val orient = if (isLandscape) "LANDSCAPE" else "PORTRAIT"
+        val prompt = buildString {
+            append(VISION_SYSTEM_PROMPT)
+            append("\n\nGoal: ").append(goal)
+            append("\nCurrentApp: ").append(currentApp).append(" (").append(orient).append(')')
+            if (remainingPlan.isNotBlank()) append("\nRemainingPlan: ").append(remainingPlan)
+            append("\nHistory: ").append(historyText)
+            if (screenshotBase64 == null && fallbackTextSnapshot.isNotBlank()) {
+                append("\nScreenText(no screenshot available):\n").append(fallbackTextSnapshot)
+            }
         }
-        val stateLine = if (currentPlanNote.isNotBlank()) "\nPlan:$currentPlanNote" else ""
-        val combinedPrompt =
-            "$SYSTEM_PROMPT\n\nGoal:$goal$stateLine\nDone:$historyText\n${snapshot.compactText}"
 
-        val now = System.currentTimeMillis()
-        var lastError = "تعذر الاتصال بمحرك الذكاء"
+        val parts = JSONArray().put(JSONObject().put("text", prompt))
+        if (!screenshotBase64.isNullOrEmpty()) {
+            parts.put(
+                JSONObject().put(
+                    "inlineData",
+                    JSONObject()
+                        .put("mimeType", "image/jpeg")
+                        .put("data", screenshotBase64)
+                )
+            )
+        }
 
         val provider = cachedProvider.ifEmpty { PROVIDER_STUDIO }
-        val modelsToTry = if (cachedModels.isNotEmpty()) {
-            cachedModels
-        } else if (provider == PROVIDER_STUDIO) {
-            STUDIO_FALLBACK_MODELS
-        } else {
-            VERTEX_FALLBACK_MODELS
-        }
+        val visionModels = if (cachedModels.isNotEmpty()) cachedModels else STUDIO_VISION_FALLBACK
+        val now = System.currentTimeMillis()
+        var lastError = "تعذر الاتصال بمحرك الرؤية"
 
-        for (model in modelsToTry) {
-            val blockedUntil = modelCooldownUntil[model] ?: 0L
-            if (now < blockedUntil) continue
+        for (model in visionModels) {
+            if (now < (modelCooldownUntil[model] ?: 0L)) continue
 
-            val res = executeHttpCall(
+            val res = executeMultimodalCall(
                 provider = provider,
                 model = model,
                 apiKey = apiKey,
-                promptText = combinedPrompt,
-                maxOutputTokens = 160,
+                parts = parts,
+                maxOutputTokens = 170,
                 jsonMode = true
             )
             when (res.status) {
@@ -285,7 +357,7 @@ object VyronAiPlanner {
                 }
                 CallStatus.RATE_LIMITED -> {
                     modelCooldownUntil[model] = System.currentTimeMillis() + 65_000L
-                    lastError = "امتلاء حصة مؤقتة — جاري التبديل تلقائياً"
+                    lastError = "امتلاء حصة مؤقتة — التبديل للنموذج التالي"
                 }
                 CallStatus.MODEL_UNAVAILABLE -> {
                     modelCooldownUntil[model] = System.currentTimeMillis() + 20 * 60_000L
@@ -339,7 +411,7 @@ object VyronAiPlanner {
             val root = JSONObject(body)
             val arr = root.optJSONArray("models") ?: JSONArray()
             val valid = mutableListOf<String>()
-            val excludedTerms = listOf(
+            val excluded = listOf(
                 "embedding", "tts", "image", "imagen", "veo", "audio",
                 "aqa", "robotics", "computer-use", "gemma", "learnlm",
                 "deep-research", "omni"
@@ -347,23 +419,20 @@ object VyronAiPlanner {
 
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val fullName = obj.optString("name", "")
-                val shortName = fullName.substringAfter("models/").trim()
+                val shortName = obj.optString("name", "").substringAfter("models/").trim()
                 if (!shortName.startsWith("gemini-")) continue
-                if (excludedTerms.any { shortName.contains(it, ignoreCase = true) }) continue
+                if (excluded.any { shortName.contains(it, ignoreCase = true) }) continue
 
                 val methods = obj.optJSONArray("supportedGenerationMethods") ?: continue
-                var supportsGenerate = false
                 for (m in 0 until methods.length()) {
                     if (methods.optString(m) == "generateContent") {
-                        supportsGenerate = true
+                        valid.add(shortName)
                         break
                     }
                 }
-                if (supportsGenerate) valid.add(shortName)
             }
 
-            val sorted = valid.distinct().sortedBy { rankModelForCost(it) }.take(8)
+            val sorted = valid.distinct().sortedBy { rankModel(it) }.take(8)
             DiscoveryResult(models = sorted, httpCode = code)
         } catch (e: Exception) {
             DiscoveryResult(errorMessage = e.message ?: "خطأ شبكة")
@@ -372,23 +441,22 @@ object VyronAiPlanner {
         }
     }
 
-    private fun rankModelForCost(name: String): Int {
+    private fun rankModel(name: String): Int {
         val n = name.lowercase()
-        // نعطي الأولوية لنماذج Flash المستقرة والسريعة (توازن دقة وتكلفة) ثم Flash-Lite
         val tier = when {
-            n.contains("flash-lite") -> 2
+            n.contains("flash-lite") -> 3
             n.contains("flash") -> 0
-            n.contains("pro") -> 35
+            n.contains("pro") -> 30
             else -> 60
         }
-        val versionRank = when {
+        val ver = when {
             n.contains("2.5") -> 0
             n.contains("3-") || n.contains("3.1") || n.contains("3.5") -> 1
             n.contains("2.0") -> 4
             else -> 6
         }
-        val previewPenalty = if (n.contains("exp")) 4 else if (n.contains("preview")) 2 else 0
-        return tier + versionRank + previewPenalty
+        val penalty = if (n.contains("exp")) 4 else if (n.contains("preview")) 2 else 0
+        return tier + ver + penalty
     }
 
     private enum class CallStatus {
@@ -403,11 +471,11 @@ object VyronAiPlanner {
         val errorMessage: String = ""
     )
 
-    private fun executeHttpCall(
+    private fun executeMultimodalCall(
         provider: String,
         model: String,
         apiKey: String,
-        promptText: String,
+        parts: JSONArray,
         maxOutputTokens: Int,
         jsonMode: Boolean,
         tryDisableThinking: Boolean = true
@@ -417,8 +485,8 @@ object VyronAiPlanner {
             val endpoint = buildEndpoint(provider, model, apiKey)
             conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 8000
-                readTimeout = 12000
+                connectTimeout = 9000
+                readTimeout = 15000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 if (provider == PROVIDER_STUDIO) {
@@ -432,7 +500,6 @@ object VyronAiPlanner {
             if (jsonMode) {
                 genConfig.put("responseMimeType", "application/json")
             }
-            // تعطيل التفكير المخفي يخفض التوكن للنصف ويسرّع الاستجابة لـ ~0.5 ثانية
             if (tryDisableThinking && !modelsWithoutThinkingBudget.contains(model)) {
                 genConfig.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
             }
@@ -443,10 +510,7 @@ object VyronAiPlanner {
                     JSONArray().put(
                         JSONObject()
                             .put("role", "user")
-                            .put(
-                                "parts",
-                                JSONArray().put(JSONObject().put("text", promptText))
-                            )
+                            .put("parts", parts)
                     )
                 )
                 put("generationConfig", genConfig)
@@ -463,15 +527,14 @@ object VyronAiPlanner {
                 BufferedReader(InputStreamReader(s, Charsets.UTF_8)).use { it.readText() }
             } ?: ""
 
-            // إذا لم يدعم هذا النموذج خيار thinkingBudget، نعيد الطلب فوراً بدونه ونحفظ ذلك
             if (code == 400 && tryDisableThinking && body.contains("thinking", ignoreCase = true)) {
                 modelsWithoutThinkingBudget.add(model)
                 conn.disconnect()
-                return executeHttpCall(
+                return executeMultimodalCall(
                     provider = provider,
                     model = model,
                     apiKey = apiKey,
-                    promptText = promptText,
+                    parts = parts,
                     maxOutputTokens = maxOutputTokens,
                     jsonMode = jsonMode,
                     tryDisableThinking = false
@@ -490,62 +553,28 @@ object VyronAiPlanner {
                         ?.trim() ?: ""
 
                     val usage = json.optJSONObject("usageMetadata")
-                    val tokens = usage?.optInt("totalTokenCount", 0)
-                        ?: ((promptText.length + text.length) / 3)
-
-                    RawCallResult(
-                        status = CallStatus.SUCCESS,
-                        httpCode = code,
-                        rawText = text,
-                        tokens = tokens
-                    )
+                    val tokens = usage?.optInt("totalTokenCount", 0) ?: 280
+                    RawCallResult(CallStatus.SUCCESS, code, text, tokens)
                 }
-                code == 429 || code == 503 -> {
-                    RawCallResult(
-                        status = CallStatus.RATE_LIMITED,
-                        httpCode = code,
-                        errorMessage = "ضغط مؤقت ($code)"
-                    )
-                }
-                code == 404 -> {
-                    RawCallResult(
-                        status = CallStatus.MODEL_UNAVAILABLE,
-                        httpCode = code,
-                        errorMessage = extractApiError(body, code)
-                    )
-                }
-                code == 401 || code == 403 -> {
-                    RawCallResult(
-                        status = CallStatus.AUTH_ERROR,
-                        httpCode = code,
-                        errorMessage = extractApiError(body, code)
-                    )
-                }
+                code == 429 || code == 503 ->
+                    RawCallResult(CallStatus.RATE_LIMITED, code, errorMessage = "ضغط مؤقت ($code)")
+                code == 404 ->
+                    RawCallResult(CallStatus.MODEL_UNAVAILABLE, code, errorMessage = extractApiError(body, code))
+                code == 401 || code == 403 ->
+                    RawCallResult(CallStatus.AUTH_ERROR, code, errorMessage = extractApiError(body, code))
                 code == 400 -> {
                     val msg = extractApiError(body, code)
-                    if (msg.contains("API", ignoreCase = true) ||
-                        msg.contains("key", ignoreCase = true) ||
-                        msg.contains("credential", ignoreCase = true)
-                    ) {
-                        RawCallResult(CallStatus.AUTH_ERROR, httpCode = code, errorMessage = msg)
+                    if (msg.contains("API", true) || msg.contains("key", true)) {
+                        RawCallResult(CallStatus.AUTH_ERROR, code, errorMessage = msg)
                     } else {
-                        RawCallResult(CallStatus.MODEL_UNAVAILABLE, httpCode = code, errorMessage = msg)
+                        RawCallResult(CallStatus.MODEL_UNAVAILABLE, code, errorMessage = msg)
                     }
                 }
-                else -> {
-                    RawCallResult(
-                        status = CallStatus.NETWORK_ERROR,
-                        httpCode = code,
-                        errorMessage = extractApiError(body, code)
-                    )
-                }
+                else ->
+                    RawCallResult(CallStatus.NETWORK_ERROR, code, errorMessage = extractApiError(body, code))
             }
         } catch (e: Exception) {
-            RawCallResult(
-                status = CallStatus.NETWORK_ERROR,
-                httpCode = 0,
-                errorMessage = "خطأ اتصال: ${e.message ?: "تحقق من الشبكة"}"
-            )
+            RawCallResult(CallStatus.NETWORK_ERROR, 0, errorMessage = "خطأ اتصال: ${e.message ?: "شبكة"}")
         } finally {
             conn?.disconnect()
         }
@@ -560,34 +589,47 @@ object VyronAiPlanner {
         }
     }
 
+    private fun extractJsonObject(raw: String): JSONObject {
+        val cleaned = raw.replace("```json", "").replace("```", "").trim()
+        val start = cleaned.indexOf('{')
+        val end = cleaned.lastIndexOf('}')
+        val jsonStr = if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
+        return JSONObject(jsonStr)
+    }
+
+    private fun parseVoiceJson(raw: String, model: String, tokens: Int): VoiceFilterResult {
+        return try {
+            val obj = extractJsonObject(raw)
+            val ok = obj.optInt("ok", 0) == 1 || obj.optBoolean("ok", false)
+            val cmd = obj.optString("c", "").trim()
+            VoiceFilterResult(accepted = ok && cmd.isNotEmpty(), command = cmd, tokens = tokens, model = model)
+        } catch (_: Exception) {
+            VoiceFilterResult(false)
+        }
+    }
+
     private fun parseDecision(raw: String, model: String, tokens: Int): VyronAiDecision {
         return try {
-            val cleaned = raw
-                .replace("```json", "")
-                .replace("```", "")
-                .trim()
-            val start = cleaned.indexOf('{')
-            val end = cleaned.lastIndexOf('}')
-            val jsonStr = if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
-            val obj = JSONObject(jsonStr)
-
+            val obj = extractJsonObject(raw)
             VyronAiDecision(
                 action = obj.optString("a", "done").lowercase().trim(),
-                targetId = obj.optInt("i", -1),
+                x = obj.optInt("x", 500).coerceIn(5, 995),
+                y = obj.optInt("y", 500).coerceIn(5, 995),
+                x2 = obj.optInt("x2", -1),
+                y2 = obj.optInt("y2", -1),
                 text = obj.optString("t", obj.optString("v", "")),
                 submit = obj.optInt("g", 0) == 1 || obj.optBoolean("g", false),
                 direction = obj.optString("d", "up").lowercase().trim(),
-                xPercent = obj.optInt("x", 50).coerceIn(5, 95),
-                yPercent = obj.optInt("y", 50).coerceIn(5, 95),
+                isRisk = obj.optInt("r", 0) == 1 || obj.optBoolean("r", false),
                 summary = obj.optString("s", "جاري التنفيذ"),
-                planNote = obj.optString("p", "").take(60),
+                remainingPlan = obj.optString("p", "").take(90),
                 modelUsed = model,
                 tokensUsed = tokens
             )
         } catch (_: Exception) {
             VyronAiDecision(
                 action = "error",
-                summary = "استجابة غير مفهومة من محرك الذكاء",
+                summary = "استجابة غير مفهومة من محرك الرؤية",
                 modelUsed = model,
                 tokensUsed = tokens
             )

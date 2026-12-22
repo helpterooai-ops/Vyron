@@ -27,18 +27,17 @@ object VyronEventBus {
     @Volatile
     var pendingSensitiveTarget: String? = null
 
-    // إعدادات الذكاء الهجين والتخصيص
     @Volatile
     var geminiApiKey: String = ""
 
     @Volatile
-    var aiMode: String = "hybrid" // hybrid | ai_only | local_only
+    var aiMode: String = "hybrid"
 
     @Volatile
     var maxSteps: Int = 10
 
     @Volatile
-    var typingSpeed: String = "fast" // normal | fast | ultra
+    var typingSpeed: String = "fast"
 
     @Volatile
     var humanAppLaunch: Boolean = true
@@ -58,9 +57,8 @@ object VyronEventBus {
     @Volatile
     var routines: List<VyronRoutine> = emptyList()
 
-    // إحصائيات استهلاك التوكن
     @Volatile
-    var activeModel: String = "gemini-2.5-flash-lite"
+    var activeModel: String = "gemini-2.5-flash"
 
     @Volatile
     var totalTokens: Int = 0
@@ -74,10 +72,13 @@ object VyronEventBus {
     @Volatile
     var onConfigUpdated: (() -> Unit)? = null
 
-    fun typingDelayMs(): Long = when (typingSpeed) {
-        "ultra" -> 16L
-        "normal" -> 65L
-        else -> 34L
+    @Volatile
+    var onOverlayVisibilityRequest: ((Boolean) -> Unit)? = null
+
+    fun setOverlayHiddenForCapture(hidden: Boolean) {
+        mainHandler.post {
+            onOverlayVisibilityRequest?.invoke(hidden)
+        }
     }
 
     fun loadPersisted(context: Context) {
@@ -91,7 +92,7 @@ object VyronEventBus {
         riskGateEnabled = prefs.getBoolean("riskGate", true)
         whisperModeEnabled = prefs.getBoolean("whisperMode", true)
         autoListenEnabled = prefs.getBoolean("autoListen", true)
-        activeModel = prefs.getString("activeModel", "gemini-2.5-flash-lite") ?: "gemini-2.5-flash-lite"
+        activeModel = prefs.getString("activeModel", "gemini-2.5-flash") ?: "gemini-2.5-flash"
         totalTokens = prefs.getInt("totalTokens", 0)
         totalCalls = prefs.getInt("totalCalls", 0)
         routines = parseRoutines(prefs.getString("routinesJson", "[]") ?: "[]")

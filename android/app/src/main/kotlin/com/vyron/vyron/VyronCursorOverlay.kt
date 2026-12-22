@@ -52,6 +52,10 @@ object VyronCursorOverlay {
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
             }
 
             try {
@@ -77,6 +81,12 @@ object VyronCursorOverlay {
         }
     }
 
+    fun setHiddenForCapture(hidden: Boolean) {
+        mainHandler.post {
+            canvasView?.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+        }
+    }
+
     fun moveAndTap(
         context: Context,
         x: Float,
@@ -92,6 +102,7 @@ object VyronCursorOverlay {
                 onArrive()
                 return@post
             }
+            v.visibility = View.VISIBLE
             v.glideTo(
                 targetX = x,
                 targetY = y,
@@ -112,12 +123,13 @@ object VyronCursorOverlay {
         ensureAttached(context)
         mainHandler.post {
             cancelPendingHide()
+            canvasView?.visibility = View.VISIBLE
             canvasView?.animateSwipePath(startX, startY, endX, endY)
-            scheduleHide(750L)
+            scheduleHide(650L)
         }
     }
 
-    fun scheduleHide(delayMs: Long = 900L) {
+    fun scheduleHide(delayMs: Long = 700L) {
         mainHandler.post {
             cancelPendingHide()
             val r = Runnable { canvasView?.fadeOut() }
@@ -131,15 +143,15 @@ object VyronCursorOverlay {
         hideRunnable = null
     }
 
-    /** مؤشر دائري زجاجي صغير وأنيق بدون أي مربعات أو نصوص تشوّه الشاشة */
     private class GlassDotPointerView(context: Context) : View(context) {
-        private var cursorX = -1f
-        private var cursorY = -1f
+        private var screenX = -1f
+        private var screenY = -1f
         private var visible = false
         private var isWarning = false
         private var dotScale = 1f
         private var rippleRadius = 0f
         private var rippleAlpha = 0
+        private val winLoc = IntArray(2)
 
         private var moveAnimator: ValueAnimator? = null
         private var pulseAnimator: ValueAnimator? = null
@@ -147,27 +159,22 @@ object VyronCursorOverlay {
         private val outerGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
         }
-
         private val glassBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = Color.argb(198, 248, 251, 255)
+            color = Color.argb(204, 248, 251, 255)
         }
-
         private val specularRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = dp(1.6f)
+            strokeWidth = dp(1.5f)
             color = Color.argb(245, 255, 255, 255)
         }
-
         private val accentRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = dp(1.1f)
         }
-
         private val coreDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
         }
-
         private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = dp(2.0f)
@@ -177,14 +184,14 @@ object VyronCursorOverlay {
             TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics)
 
         private fun ensureInitialPosition() {
-            if (cursorX < 0f || cursorY < 0f) {
-                cursorX = resources.displayMetrics.widthPixels * 0.5f
-                cursorY = resources.displayMetrics.heightPixels * 0.5f
+            if (screenX < 0f || screenY < 0f) {
+                screenX = resources.displayMetrics.widthPixels * 0.5f
+                screenY = resources.displayMetrics.heightPixels * 0.5f
             }
         }
 
         fun fadeOut() {
-            animate().alpha(0f).setDuration(220).withEndAction {
+            animate().alpha(0f).setDuration(200).withEndAction {
                 visible = false
                 invalidate()
             }.start()
@@ -207,25 +214,25 @@ object VyronCursorOverlay {
             isWarning = warning
             dotScale = 1f
 
-            val startX = cursorX
-            val startY = cursorY
-            val ctrlX = (startX + targetX) * 0.5f + dp(18f)
-            val ctrlY = minOf(startY, targetY) - dp(18f)
+            val startX = screenX
+            val startY = screenY
+            val ctrlX = (startX + targetX) * 0.5f + dp(14f)
+            val ctrlY = minOf(startY, targetY) - dp(14f)
 
             val anim = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 310L
+                duration = 230L
                 interpolator = PathInterpolator(0.22f, 1f, 0.36f, 1f)
                 addUpdateListener { va ->
                     val t = va.animatedValue as Float
                     val inv = 1f - t
-                    cursorX = inv * inv * startX + 2 * inv * t * ctrlX + t * t * targetX
-                    cursorY = inv * inv * startY + 2 * inv * t * ctrlY + t * t * targetY
+                    screenX = inv * inv * startX + 2 * inv * t * ctrlX + t * t * targetX
+                    screenY = inv * inv * startY + 2 * inv * t * ctrlY + t * t * targetY
                     invalidate()
                 }
                 addListener(object : AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: Animator) {
-                        cursorX = targetX
-                        cursorY = targetY
+                        screenX = targetX
+                        screenY = targetY
                         if (pulseOnArrive) playTapPulse()
                         invalidate()
                         onEnd()
@@ -245,16 +252,16 @@ object VyronCursorOverlay {
             visible = true
             isWarning = false
             dotScale = 0.92f
-            cursorX = startX
-            cursorY = startY
+            screenX = startX
+            screenY = startY
 
             val anim = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 290L
+                duration = 240L
                 interpolator = PathInterpolator(0.25f, 0.85f, 0.25f, 1f)
                 addUpdateListener { va ->
                     val t = va.animatedValue as Float
-                    cursorX = startX + (endX - startX) * t
-                    cursorY = startY + (endY - startY) * t
+                    screenX = startX + (endX - startX) * t
+                    screenY = startY + (endY - startY) * t
                     invalidate()
                 }
             }
@@ -265,16 +272,16 @@ object VyronCursorOverlay {
         private fun playTapPulse() {
             pulseAnimator?.cancel()
             pulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 340L
+                duration = 300L
                 addUpdateListener { va ->
                     val t = va.animatedValue as Float
                     dotScale = if (t < 0.35f) {
-                        1f - (t / 0.35f) * 0.18f
+                        1f - (t / 0.35f) * 0.2f
                     } else {
-                        0.82f + ((t - 0.35f) / 0.65f) * 0.18f
+                        0.8f + ((t - 0.35f) / 0.65f) * 0.2f
                     }
-                    rippleRadius = dp(11f) + dp(20f) * t
-                    rippleAlpha = ((1f - t) * 200).toInt()
+                    rippleRadius = dp(10f) + dp(19f) * t
+                    rippleAlpha = ((1f - t) * 205).toInt()
                     invalidate()
                 }
             }
@@ -285,10 +292,14 @@ object VyronCursorOverlay {
             super.onDraw(canvas)
             if (!visible) return
 
-            val accent = if (isWarning) Color.parseColor("#F59E0B") else Color.parseColor("#2563EB")
-            val radius = dp(11f) * dotScale
+            // طرح موقع النافذة الفعلي على الشاشة يضمن تطابق المؤشر مع نقطة اللمس بدقة 0 بكسل
+            getLocationOnScreen(winLoc)
+            val drawX = screenX - winLoc[0]
+            val drawY = screenY - winLoc[1]
 
-            // تموّج دائري خفيف عند لحظة اللمس
+            val accent = if (isWarning) Color.parseColor("#F59E0B") else Color.parseColor("#2563EB")
+            val radius = dp(10.5f) * dotScale
+
             if (rippleAlpha > 0) {
                 ripplePaint.color = Color.argb(
                     rippleAlpha,
@@ -296,33 +307,20 @@ object VyronCursorOverlay {
                     Color.green(accent),
                     Color.blue(accent)
                 )
-                canvas.drawCircle(cursorX, cursorY, rippleRadius, ripplePaint)
+                canvas.drawCircle(drawX, drawY, rippleRadius, ripplePaint)
             }
 
-            // هالة زجاجية ناعمة
-            outerGlowPaint.color = Color.argb(
-                46,
-                Color.red(accent),
-                Color.green(accent),
-                Color.blue(accent)
-            )
-            canvas.drawCircle(cursorX, cursorY, radius + dp(4.5f), outerGlowPaint)
+            outerGlowPaint.color = Color.argb(46, Color.red(accent), Color.green(accent), Color.blue(accent))
+            canvas.drawCircle(drawX, drawY, radius + dp(4f), outerGlowPaint)
 
-            // جسم الدائرة الزجاجية الصغيرة
-            canvas.drawCircle(cursorX, cursorY, radius, glassBodyPaint)
-            canvas.drawCircle(cursorX, cursorY, radius, specularRimPaint)
+            canvas.drawCircle(drawX, drawY, radius, glassBodyPaint)
+            canvas.drawCircle(drawX, drawY, radius, specularRimPaint)
 
-            accentRimPaint.color = Color.argb(
-                145,
-                Color.red(accent),
-                Color.green(accent),
-                Color.blue(accent)
-            )
-            canvas.drawCircle(cursorX, cursorY, radius - dp(1.2f), accentRimPaint)
+            accentRimPaint.color = Color.argb(150, Color.red(accent), Color.green(accent), Color.blue(accent))
+            canvas.drawCircle(drawX, drawY, radius - dp(1.1f), accentRimPaint)
 
-            // نقطة ارتكاز مركزية دقيقة
             coreDotPaint.color = accent
-            canvas.drawCircle(cursorX, cursorY, dp(3.4f) * dotScale, coreDotPaint)
+            canvas.drawCircle(drawX, drawY, dp(3.2f) * dotScale, coreDotPaint)
         }
     }
 }

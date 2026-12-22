@@ -17,13 +17,9 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
-import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
@@ -35,7 +31,8 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 class VyronOverlayService : Service() {
@@ -46,8 +43,12 @@ class VyronOverlayService : Service() {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val voiceExecutor = Executors.newSingleThreadExecutor()
+    private val processingAudio = AtomicBoolean(false)
+
     private lateinit var audioManager: AudioManager
     private var activeAudioFocusRequest: AudioFocusRequest? = null
+    private var voiceEngine: VyronVoiceEngine? = null
 
     private var orbWm: WindowManager? = null
     private var orbView: VyronOrbView? = null
@@ -57,32 +58,8 @@ class VyronOverlayService : Service() {
     private var commandInput: EditText? = null
     private var micStatusDot: View? = null
 
-    private var speechRecognizer: SpeechRecognizer? = null
-    private var isListeningActive = false
-    private var sessionHandled = false
-    private var restartRunnable: Runnable? = null
-    private var partialCommitRunnable: Runnable? = null
-
-    private var latestPartialText = ""
-    private var latestPartialTime = 0L
-
-    private val wakeWords = listOf(
-        "يا فايرون", "يا فيرون", "يا بايرون",
-        "فايرون", "فيرون", "بايرون", "فايرن"
-    )
-
     private val mediaAppKeywords = listOf(
         "tiktok", "musically", "trill", "youtube", "instagram", "snapchat", "netflix", "twitch"
-    )
-
-    private val commandPrefixes = listOf(
-        "افتح", "شغل", "ادخل", "روح", "ابحث", "بحث", "دور",
-        "اكتب", "سجل", "علق", "تعليق", "رد على", "كلم", "راسل", "اتصل",
-        "اضغط", "انقر", "دوس", "ارسل", "ارسال", "احذف", "امسح",
-        "انكش", "قلب", "مرر", "سوي", "حط", "اعجاب", "لايك", "كبر",
-        "الفيديو", "اللي بعده", "اللي قبله", "التالي", "السابق",
-        "انزل", "اطلع", "اسحب", "رجوع", "ارجع", "الرئيسيه", "الهوم",
-        "الشاشه الرئيسيه", "الاشعارات", "الاخيره", "توقف", "وقف", "شوف", "اقرا"
     )
 
     override fun onCreate() {
@@ -92,38 +69,71 @@ class VyronOverlayService : Service() {
         startForegroundSafe()
         showFloatingOrb()
 
+        voiceEngine = VyronVoiceEngine(
+            isMediaPlayingProvider = { isMediaAudioActiveNow() },
+            onVoiceActivity = { speaking ->
+                mainHandler.post {
+                    orbView?.setStateVisual(
+                        listening = VyronEventBus.autoListenEnabled,
+                        hearing = speaking,
+                        executing = VyronEventBus.isExecutingCommand
+                    )
+                    updateMicIndicator(speaking || VyronEventBus.autoListenEnabled)
+                }
+            },
+            onSpeechCaptured = { wavBase64, _ ->
+                handleCapturedSpeech(wavBase64)
+            }
+        )
+
         VyronEventBus.isOverlayRunning = true
+        VyronEventBus.onOverlayVisibilityRequest = { hidden ->
+            if (topBarContainer == null) {
+                orbView?.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+            }
+        }
         VyronEventBus.onExecutionStateChanged = { executing ->
             if (executing) {
-                pauseListening()
-                orbView?.setStateVisual(listening = false, executing = true)
+                voiceEngine?.setPaused(true)
+                orbView?.setStateVisual(listening = false, hearing = false, executing = true)
             } else {
-                orbView?.setStateVisual(listening = VyronEventBus.autoListenEnabled, executing = false)
+                orbView?.setStateVisual(
+                    listening = VyronEventBus.autoListenEnabled,
+                    hearing = false,
+                    executing = false
+                )
                 if (VyronEventBus.autoListenEnabled) {
-                    scheduleRestart(180L)
+                    mainHandler.postDelayed({
+                        if (!VyronEventBus.isExecutingCommand && VyronEventBus.autoListenEnabled) {
+                            voiceEngine?.setPaused(false)
+                        }
+                    }, 350L)
                 }
             }
         }
         VyronEventBus.onConfigUpdated = {
-            if (VyronEventBus.autoListenEnabled && !VyronEventBus.isExecutingCommand) {
-                orbView?.setStateVisual(listening = true, executing = false)
-                scheduleRestart(100L)
-            } else if (!VyronEventBus.autoListenEnabled) {
-                pauseListening()
-                orbView?.setStateVisual(listening = false, executing = false)
+            if (VyronEventBus.autoListenEnabled) {
+                voiceEngine?.start()
+                if (!VyronEventBus.isExecutingCommand) voiceEngine?.setPaused(false)
+            } else {
+                voiceEngine?.setPaused(true)
             }
+            orbView?.setStateVisual(
+                listening = VyronEventBus.autoListenEnabled,
+                hearing = false,
+                executing = VyronEventBus.isExecutingCommand
+            )
+        }
+
+        if (VyronEventBus.autoListenEnabled) {
+            voiceEngine?.start()
         }
 
         VyronEventBus.emit(
             "service_state",
-            "ڤايرون نشط ومستعد لاستقبال أوامرك مباشرة",
+            "ڤايرون جاهز بالرؤية البصرية والاستماع المباشر بدون لمس",
             running = true
         )
-
-        if (VyronEventBus.autoListenEnabled) {
-            ensureRecognizerReady()
-            scheduleRestart(150L)
-        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
@@ -133,9 +143,9 @@ class VyronOverlayService : Service() {
     override fun onDestroy() {
         VyronEventBus.onExecutionStateChanged = null
         VyronEventBus.onConfigUpdated = null
-        cancelRestart()
-        cancelPartialCommit()
-        destroyRecognizer()
+        VyronEventBus.onOverlayVisibilityRequest = null
+        voiceEngine?.stop()
+        voiceEngine = null
         releaseTemporaryAudioFocus()
         removeTopBar()
         removeFloatingOrb()
@@ -143,6 +153,53 @@ class VyronOverlayService : Service() {
         VyronEventBus.isOverlayRunning = false
         VyronEventBus.emit("service_state", "تم إيقاف ڤايرون", running = false)
         super.onDestroy()
+    }
+
+    private fun handleCapturedSpeech(wavBase64: String) {
+        if (VyronEventBus.isExecutingCommand) return
+        if (VyronEventBus.geminiApiKey.isBlank()) {
+            VyronEventBus.emit("error", "أضف مفتاح Google AI Studio في الإعدادات لتفعيل الاستماع الذكي")
+            return
+        }
+        if (!processingAudio.compareAndSet(false, true)) return
+
+        val forceAccept = topBarContainer != null
+        val mediaPlaying = !forceAccept && VyronEventBus.mediaProtection && isMediaAudioActiveNow()
+
+        mainHandler.post {
+            orbView?.setStateVisual(listening = true, hearing = true, executing = false)
+        }
+
+        voiceExecutor.execute {
+            try {
+                val res = VyronAiPlanner.transcribeAndFilterVoice(
+                    context = this,
+                    wavBase64 = wavBase64,
+                    mediaPlaying = mediaPlaying,
+                    forceAccept = forceAccept
+                )
+                mainHandler.post {
+                    if (res.accepted && res.command.isNotEmpty() && !VyronEventBus.isExecutingCommand) {
+                        if (topBarContainer != null) closeTopCommandBar()
+                        VyronEventBus.emit(
+                            type = "heard",
+                            message = "سمعت: «${res.command}»",
+                            tokens = res.tokens,
+                            model = res.model
+                        )
+                        triggerAccessibilityCommand(res.command)
+                    } else {
+                        orbView?.setStateVisual(
+                            listening = VyronEventBus.autoListenEnabled,
+                            hearing = false,
+                            executing = VyronEventBus.isExecutingCommand
+                        )
+                    }
+                }
+            } finally {
+                processingAudio.set(false)
+            }
+        }
     }
 
     private fun isMediaAudioActiveNow(): Boolean {
@@ -210,17 +267,13 @@ class VyronOverlayService : Service() {
 
         val notification = builder
             .setContentTitle("ڤايرون نشط")
-            .setContentText("تحدّث بأمرك مباشرة في أي تطبيق")
+            .setContentText("استماع مباشر بدون لمس ورؤية حقيقية للشاشة")
             .setSmallIcon(R.mipmap.ic_launcher)
             .setOngoing(true)
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIF_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
+            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(NOTIF_ID, notification)
         }
@@ -242,13 +295,8 @@ class VyronOverlayService : Service() {
         return Pair(wm, type)
     }
 
-    private fun dp(value: Int): Int {
-        return TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_DIP,
-            value.toFloat(),
-            resources.displayMetrics
-        ).toInt()
-    }
+    private fun dp(value: Int): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
 
     private fun showFloatingOrb() {
         if (orbView != null) return
@@ -262,7 +310,7 @@ class VyronOverlayService : Service() {
                 setStroke(dp(1), Color.argb(245, 255, 255, 255))
             }
             elevation = dp(10).toFloat()
-            setStateVisual(listening = VyronEventBus.autoListenEnabled, executing = false)
+            setStateVisual(listening = VyronEventBus.autoListenEnabled, hearing = false, executing = false)
         }
 
         val params = WindowManager.LayoutParams(
@@ -373,14 +421,15 @@ class VyronOverlayService : Service() {
             setOnClickListener {
                 VyronEventBus.autoListenEnabled = !VyronEventBus.autoListenEnabled
                 if (VyronEventBus.autoListenEnabled) {
-                    commandInput?.hint = "يستمع الآن... تحدّث أو اكتب أمراً"
-                    scheduleRestart(70L)
+                    voiceEngine?.start()
+                    voiceEngine?.setPaused(false)
+                    commandInput?.hint = "تحدّث مباشرة أو اكتب أمراً..."
                 } else {
-                    pauseListening()
+                    voiceEngine?.setPaused(true)
                     commandInput?.hint = "الاستماع متوقف — اكتب أمرك هنا"
                 }
                 updateMicIndicator(VyronEventBus.autoListenEnabled)
-                orbView?.setStateVisual(VyronEventBus.autoListenEnabled, executing = false)
+                orbView?.setStateVisual(VyronEventBus.autoListenEnabled, hearing = false, executing = false)
             }
         }
 
@@ -468,11 +517,6 @@ class VyronOverlayService : Service() {
         pill.translationY = -dp(90).toFloat()
         pill.alpha = 0f
         pill.animate().translationY(0f).alpha(1f).setDuration(220).start()
-
-        pauseListening()
-        if (VyronEventBus.autoListenEnabled) {
-            scheduleRestart(70L)
-        }
     }
 
     private fun closeTopCommandBar() {
@@ -502,276 +546,16 @@ class VyronOverlayService : Service() {
     }
 
     private fun triggerAccessibilityCommand(cmd: String) {
-        pauseListening()
+        voiceEngine?.setPaused(true)
         mainHandler.postDelayed({
             val acc = VyronAccessibilityService.instance
             if (acc != null) {
                 acc.executeCommand(cmd)
             } else {
                 VyronEventBus.emit("error", "فعّل صلاحية إمكانية الوصول لڤايرون أولاً")
-                if (VyronEventBus.autoListenEnabled) scheduleRestart(800L)
+                if (VyronEventBus.autoListenEnabled) voiceEngine?.setPaused(false)
             }
-        }, 90L)
-    }
-
-    private fun extractCommandOrNull(rawSpeech: String): String? {
-        val cleaned = rawSpeech.trim()
-        val norm = normalizeArabic(cleaned)
-        if (norm.length < 2) return null
-
-        if (VyronEventBus.pendingSensitiveTarget != null) {
-            if (norm == "تاكيد" || norm == "نعم" || norm == "تم" || norm == "موافق" ||
-                norm == "الغاء" || norm == "لا" || norm == "توقف"
-            ) {
-                return cleaned
-            }
-        }
-
-        val afterWake = extractAfterWakeWord(cleaned, norm)
-        if (afterWake != null) {
-            return afterWake
-        }
-
-        // حماية صوت الوسائط: أثناء تشغيل تيك توك أو يوتيوب لا يستمع إلا لكلمة النداء «ڤايرون»
-        if (VyronEventBus.mediaProtection && isMediaAudioActiveNow()) {
-            return null
-        }
-
-        if (norm.split(Regex("\\s+")).size > 24) {
-            return null
-        }
-
-        for (routine in VyronEventBus.routines) {
-            val trig = normalizeArabic(routine.trigger)
-            if (trig.isNotEmpty() && (norm == trig || norm.contains(trig))) {
-                return cleaned
-            }
-        }
-
-        for (prefix in commandPrefixes) {
-            if (norm == prefix || norm.startsWith("$prefix ")) {
-                return cleaned
-            }
-        }
-
-        return null
-    }
-
-    private fun extractAfterWakeWord(original: String, norm: String): String? {
-        val origWords = original.trim().split(Regex("\\s+"))
-        val normWords = norm.trim().split(Regex("\\s+"))
-        val count = minOf(origWords.size, normWords.size)
-
-        for (i in 0 until count) {
-            val w = normWords[i]
-            val twoWords = if (i + 1 < count) "$w ${normWords[i + 1]}" else ""
-            if (wakeWords.any { it == twoWords }) {
-                val rest = origWords.drop(i + 2).joinToString(" ").trim()
-                if (rest.isNotEmpty()) return rest
-            } else if (wakeWords.any { it == w }) {
-                val rest = origWords.drop(i + 1).joinToString(" ").trim()
-                if (rest.isNotEmpty()) return rest
-            }
-        }
-        return null
-    }
-
-    private fun ensureRecognizerReady() {
-        if (speechRecognizer != null) return
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) return
-
-        val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
-        recognizer.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {
-                sessionHandled = false
-                latestPartialText = ""
-                cancelPartialCommit()
-                updateMicIndicator(true)
-            }
-
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-
-            override fun onEndOfSpeech() {
-                isListeningActive = false
-            }
-
-            override fun onError(error: Int) {
-                isListeningActive = false
-                cancelPartialCommit()
-                if (sessionHandled) return
-
-                val rescued = latestPartialText.trim()
-                val ageMs = System.currentTimeMillis() - latestPartialTime
-                latestPartialText = ""
-                if (rescued.isNotEmpty() && ageMs < 2400L &&
-                    (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
-                ) {
-                    if (processSpokenText(rescued)) return
-                }
-
-                val delay = when (error) {
-                    SpeechRecognizer.ERROR_NO_MATCH,
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 90L
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 400L
-                    SpeechRecognizer.ERROR_CLIENT,
-                    SpeechRecognizer.ERROR_AUDIO,
-                    SpeechRecognizer.ERROR_SERVER -> {
-                        destroyRecognizer()
-                        600L
-                    }
-                    else -> 450L
-                }
-                scheduleRestart(delay)
-            }
-
-            override fun onPartialResults(partialResults: Bundle?) {
-                if (sessionHandled) return
-                val text = partialResults
-                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                    ?.trim()
-                if (!text.isNullOrEmpty() && text != latestPartialText) {
-                    latestPartialText = text
-                    latestPartialTime = System.currentTimeMillis()
-                    if (topBarContainer != null) {
-                        commandInput?.setText(text)
-                        commandInput?.setSelection(text.length)
-                    }
-                    // مؤقت استقرار ذكي (850ms): ينفّذ الأمر بسرعة فور توقفك عن الكلام بدون انتظار مهلة النظام الطويلة
-                    schedulePartialCommit(text)
-                }
-            }
-
-            override fun onResults(results: Bundle?) {
-                isListeningActive = false
-                cancelPartialCommit()
-                if (sessionHandled) return
-
-                val scores = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
-                val confidence = if (scores != null && scores.isNotEmpty()) scores[0] else 1.0f
-                val spoken = results
-                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                    ?.trim()
-                    ?: latestPartialText.trim()
-                latestPartialText = ""
-
-                // تجاهل الضجة والأصوات غير الواضحة منخفضة الثقة
-                if (spoken.isNotEmpty() && (confidence < 0f || confidence >= 0.42f)) {
-                    if (processSpokenText(spoken)) return
-                }
-                scheduleRestart(80L)
-            }
-
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-        })
-        speechRecognizer = recognizer
-    }
-
-    private fun schedulePartialCommit(candidateText: String) {
-        cancelPartialCommit()
-        val cmd = if (topBarContainer != null) candidateText else extractCommandOrNull(candidateText)
-        if (cmd == null) return
-
-        val r = Runnable {
-            if (!sessionHandled && candidateText == latestPartialText) {
-                if (processSpokenText(candidateText)) {
-                    try {
-                        speechRecognizer?.stopListening()
-                    } catch (_: Exception) {
-                    }
-                }
-            }
-        }
-        partialCommitRunnable = r
-        mainHandler.postDelayed(r, 850L)
-    }
-
-    private fun cancelPartialCommit() {
-        partialCommitRunnable?.let { mainHandler.removeCallbacks(it) }
-        partialCommitRunnable = null
-    }
-
-    private fun processSpokenText(spoken: String): Boolean {
-        if (sessionHandled) return false
-        val cmd = if (topBarContainer != null) spoken else extractCommandOrNull(spoken)
-        if (cmd != null) {
-            sessionHandled = true
-            cancelPartialCommit()
-            if (topBarContainer != null) closeTopCommandBar()
-            VyronEventBus.emit("heard", "سمعت: «$cmd»")
-            triggerAccessibilityCommand(cmd)
-            return true
-        }
-        return false
-    }
-
-    private fun scheduleRestart(delayMs: Long) {
-        if (!VyronEventBus.autoListenEnabled || VyronEventBus.isExecutingCommand) return
-        cancelRestart()
-        val r = Runnable { startListeningNow() }
-        restartRunnable = r
-        mainHandler.postDelayed(r, delayMs)
-    }
-
-    private fun cancelRestart() {
-        restartRunnable?.let { mainHandler.removeCallbacks(it) }
-        restartRunnable = null
-    }
-
-    private fun pauseListening() {
-        cancelRestart()
-        cancelPartialCommit()
-        isListeningActive = false
-        latestPartialText = ""
-        try {
-            speechRecognizer?.cancel()
-        } catch (_: Exception) {
-        }
-        updateMicIndicator(false)
-    }
-
-    private fun destroyRecognizer() {
-        cancelPartialCommit()
-        isListeningActive = false
-        latestPartialText = ""
-        speechRecognizer?.let {
-            try {
-                it.stopListening()
-                it.cancel()
-                it.destroy()
-            } catch (_: Exception) {
-            }
-        }
-        speechRecognizer = null
-    }
-
-    private fun startListeningNow() {
-        if (!VyronEventBus.autoListenEnabled || VyronEventBus.isExecutingCommand || isListeningActive) return
-        ensureRecognizerReady()
-        val recognizer = speechRecognizer ?: return
-
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-SA")
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            // استجابة خفيفة وسريعة بدون إبقاء الميكروفون مفتوحاً للضجة بعد انتهاء كلامك
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 750L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 550L)
-        }
-
-        try {
-            sessionHandled = false
-            isListeningActive = true
-            recognizer.startListening(intent)
-        } catch (_: Exception) {
-            isListeningActive = false
-            destroyRecognizer()
-            scheduleRestart(600L)
-        }
+        }, 80L)
     }
 
     private fun updateMicIndicator(active: Boolean) {
@@ -781,21 +565,9 @@ class VyronOverlayService : Service() {
         }
     }
 
-    private fun normalizeArabic(input: String): String {
-        return input
-            .lowercase(Locale.ROOT)
-            .replace("أ", "ا")
-            .replace("إ", "ا")
-            .replace("آ", "ا")
-            .replace("ة", "ه")
-            .replace("ى", "ي")
-            .replace("ڤ", "ف")
-            .replace(Regex("[\\u064B-\\u065F]"), "")
-            .trim()
-    }
-
     private class VyronOrbView(context: Context) : View(context) {
         private var listening = true
+        private var hearing = false
         private var executing = false
 
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -809,8 +581,9 @@ class VyronOverlayService : Service() {
             style = Paint.Style.FILL
         }
 
-        fun setStateVisual(listening: Boolean, executing: Boolean) {
+        fun setStateVisual(listening: Boolean, hearing: Boolean, executing: Boolean) {
             this.listening = listening
+            this.hearing = hearing
             this.executing = executing
             postInvalidate()
         }
@@ -819,7 +592,11 @@ class VyronOverlayService : Service() {
             super.onDraw(canvas)
             val w = width.toFloat()
             val h = height.toFloat()
-            val accent = if (executing) Color.parseColor("#0EA5E9") else Color.parseColor("#2563EB")
+            val accent = when {
+                executing -> Color.parseColor("#0EA5E9")
+                hearing -> Color.parseColor("#10B981")
+                else -> Color.parseColor("#2563EB")
+            }
 
             strokePaint.strokeWidth = w * 0.082f
             strokePaint.color = accent
@@ -842,10 +619,11 @@ class VyronOverlayService : Service() {
 
             dotPaint.color = when {
                 executing -> Color.parseColor("#F59E0B")
+                hearing -> Color.parseColor("#EF4444")
                 listening -> Color.parseColor("#10B981")
                 else -> Color.parseColor("#94A3B8")
             }
-            canvas.drawCircle(w * 0.50f, h * 0.85f, w * 0.06f, dotPaint)
+            canvas.drawCircle(w * 0.50f, h * 0.85f, w * 0.062f, dotPaint)
         }
     }
 }
