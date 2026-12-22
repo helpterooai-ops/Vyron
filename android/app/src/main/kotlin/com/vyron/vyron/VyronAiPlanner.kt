@@ -32,27 +32,26 @@ data class ApiTestResult(
 
 object VyronAiPlanner {
 
-    private const val CACHE_PREFS = "vyron_planner_cache"
+    private const val CACHE_PREFS = "vyron_planner_cache_v2"
+    private const val PROVIDER_STUDIO = "ai_studio"
     private const val PROVIDER_VERTEX_V1 = "vertex_v1"
     private const val PROVIDER_VERTEX_BETA = "vertex_v1beta1"
-    private const val PROVIDER_STUDIO = "ai_studio"
 
-    // قائمة النماذج مرتّبة من الأرخص والأسرع إلى البديل تلقائياً
-    private val VERTEX_MODELS = listOf(
+    // قائمة احتياطية مرتّبة من الأقل استهلاكاً للتوكن في حال لم تُجلب القائمة الحية
+    private val STUDIO_FALLBACK_MODELS = listOf(
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
         "gemini-2.5-flash-lite",
-        "gemini-2.5-flash",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
         "gemini-3-flash-preview",
-        "gemini-2.5-flash-lite-preview-06-17",
-        "gemini-2.0-flash-lite-001",
-        "gemini-2.0-flash-001",
-        "gemini-2.5-pro"
+        "gemini-2.5-flash"
     )
 
-    private val STUDIO_FALLBACK_MODELS = listOf(
+    private val VERTEX_FALLBACK_MODELS = listOf(
         "gemini-2.5-flash-lite",
         "gemini-2.5-flash",
-        "gemini-3-flash-preview",
-        "gemini-2.5-pro"
+        "gemini-3-flash-preview"
     )
 
     private val modelCooldownUntil = ConcurrentHashMap<String, Long>()
@@ -83,13 +82,8 @@ object VyronAiPlanner {
             PROVIDER_VERTEX_BETA ->
                 "https://aiplatform.googleapis.com/v1beta1/publishers/google/models/$model:generateContent?key=$encodedKey"
             else ->
-                "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$encodedKey"
+                "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
         }
-    }
-
-    private fun providerLabel(provider: String): String = when (provider) {
-        PROVIDER_VERTEX_V1, PROVIDER_VERTEX_BETA -> "Vertex AI"
-        else -> "Google AI Studio"
     }
 
     private fun saveCache(context: Context, provider: String, models: List<String>) {
@@ -103,7 +97,7 @@ object VyronAiPlanner {
             .apply()
     }
 
-    private fun loadCacheIfNeeded(context: Context, apiKey: String) {
+    private fun loadCacheIfNeeded(context: Context) {
         if (cachedProvider.isNotEmpty() && cachedModels.isNotEmpty()) return
         val prefs = context.applicationContext.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
         val savedProvider = prefs.getString("provider", "") ?: ""
@@ -115,16 +109,13 @@ object VyronAiPlanner {
         if (savedProvider.isNotEmpty() && savedModels.isNotEmpty()) {
             cachedProvider = savedProvider
             cachedModels = savedModels
-        } else if (apiKey.startsWith("AQ.")) {
-            cachedProvider = PROVIDER_VERTEX_V1
-            cachedModels = VERTEX_MODELS
         } else {
             cachedProvider = PROVIDER_STUDIO
             cachedModels = STUDIO_FALLBACK_MODELS
         }
     }
 
-    /** اختبار حقيقي للمفتاح واكتشاف الرابط والنموذج الشغّال تلقائياً مع إظهار السبب الدقيق عند الفشل */
+    /** اختبار المفتاح: يجرّب Google AI Studio المجاني أولاً لكل المفاتيح (AQ. و AIza) ثم Vertex كاحتياطي */
     fun testConnection(context: Context, rawKey: String): ApiTestResult {
         val apiKey = rawKey.trim()
         if (apiKey.isEmpty()) {
@@ -132,127 +123,108 @@ object VyronAiPlanner {
         }
 
         modelCooldownUntil.clear()
-        val isVertexKey = apiKey.startsWith("AQ.")
-        var primaryError = ""
+        var studioError = ""
 
-        if (isVertexKey) {
-            val vertexProviders = listOf(PROVIDER_VERTEX_V1, PROVIDER_VERTEX_BETA)
-            for (provider in vertexProviders) {
-                for (model in VERTEX_MODELS) {
-                    val res = executeHttpCall(
-                        endpoint = buildEndpoint(provider, model, apiKey),
-                        promptText = "Reply with OK",
-                        maxOutputTokens = 16,
-                        jsonMode = false
-                    )
-                    when (res.status) {
-                        CallStatus.SUCCESS -> {
-                            val ordered = listOf(model) + VERTEX_MODELS.filter { it != model }
-                            saveCache(context, provider, ordered)
-                            VyronEventBus.recordAiUsage(context, model, res.tokens)
-                            return ApiTestResult(
-                                ok = true,
-                                message = "تم الاتصال بنجاح عبر ${providerLabel(provider)} — الذكاء الهجين مفعّل الآن",
-                                model = model
-                            )
-                        }
-                        CallStatus.AUTH_ERROR -> {
-                            return ApiTestResult(
-                                ok = false,
-                                message = "المفتاح مرفوض من Vertex AI (${res.httpCode}): ${res.errorMessage}"
-                            )
-                        }
-                        CallStatus.RATE_LIMITED -> {
-                            val ordered = listOf(model) + VERTEX_MODELS.filter { it != model }
-                            saveCache(context, provider, ordered)
-                            return ApiTestResult(
-                                ok = true,
-                                message = "المفتاح صحيح عبر Vertex AI (ضغط مؤقت، سيعمل تلقائياً بعد ثوانٍ)",
-                                model = model
-                            )
-                        }
-                        else -> {
-                            if (primaryError.isEmpty() && res.errorMessage.isNotBlank()) {
-                                primaryError = "${providerLabel(provider)} (${res.httpCode}): ${res.errorMessage}"
-                            }
-                        }
-                    }
-                }
-            }
-            return ApiTestResult(
-                ok = false,
-                message = if (primaryError.isNotEmpty()) {
-                    "فشل التحقق: $primaryError"
-                } else {
-                    "تعذّر الوصول لنماذج Vertex AI بهذا المفتاح"
-                }
-            )
-        }
-
-        // مسار مفاتيح Google AI Studio (AIza...) — جلب النماذج المتاحة فعلياً من الحساب أولاً
+        // 1) المسار الرئيسي: Google AI Studio (الباقة المجانية بدون فوترة)
         val discovery = fetchAiStudioModels(apiKey)
-        if (discovery.authFailed) {
-            return ApiTestResult(
-                ok = false,
-                message = "المفتاح مرفوض (${discovery.httpCode}): ${discovery.errorMessage}"
-            )
-        }
-
-        val candidates = if (discovery.models.isNotEmpty()) {
+        val studioCandidates = if (discovery.models.isNotEmpty()) {
             discovery.models
         } else {
             STUDIO_FALLBACK_MODELS
         }
 
-        for (model in candidates) {
-            val res = executeHttpCall(
-                endpoint = buildEndpoint(PROVIDER_STUDIO, model, apiKey),
-                promptText = "Reply with OK",
-                maxOutputTokens = 16,
-                jsonMode = false
-            )
-            when (res.status) {
-                CallStatus.SUCCESS -> {
-                    val ordered = listOf(model) + candidates.filter { it != model }
-                    saveCache(context, PROVIDER_STUDIO, ordered)
-                    VyronEventBus.recordAiUsage(context, model, res.tokens)
-                    return ApiTestResult(
-                        ok = true,
-                        message = "تم الاتصال بنجاح عبر Google AI Studio — الذكاء الهجين مفعّل الآن",
-                        model = model
-                    )
-                }
-                CallStatus.AUTH_ERROR -> {
-                    return ApiTestResult(
-                        ok = false,
-                        message = "المفتاح مرفوض (${res.httpCode}): ${res.errorMessage}"
-                    )
-                }
-                CallStatus.RATE_LIMITED -> {
-                    val ordered = listOf(model) + candidates.filter { it != model }
-                    saveCache(context, PROVIDER_STUDIO, ordered)
-                    return ApiTestResult(
-                        ok = true,
-                        message = "المفتاح صحيح (ضغط مؤقت على الحصة، سيتبدّل تلقائياً)",
-                        model = model
-                    )
-                }
-                else -> {
-                    if (primaryError.isEmpty() && res.errorMessage.isNotBlank()) {
-                        primaryError = "AI Studio (${res.httpCode}): ${res.errorMessage}"
+        if (discovery.errorMessage.isNotBlank()) {
+            studioError = "AI Studio (${discovery.httpCode}): ${discovery.errorMessage}"
+        }
+
+        if (!discovery.authFailed) {
+            for (model in studioCandidates) {
+                val res = executeHttpCall(
+                    provider = PROVIDER_STUDIO,
+                    model = model,
+                    apiKey = apiKey,
+                    promptText = "Reply with OK",
+                    maxOutputTokens = 24,
+                    jsonMode = false
+                )
+                when (res.status) {
+                    CallStatus.SUCCESS -> {
+                        val ordered = listOf(model) + studioCandidates.filter { it != model }
+                        saveCache(context, PROVIDER_STUDIO, ordered)
+                        VyronEventBus.recordAiUsage(context, model, res.tokens)
+                        return ApiTestResult(
+                            ok = true,
+                            message = "تم الاتصال بنجاح عبر Google AI Studio المجاني — الذكاء الهجين مفعّل الآن",
+                            model = model
+                        )
+                    }
+                    CallStatus.RATE_LIMITED -> {
+                        val ordered = listOf(model) + studioCandidates.filter { it != model }
+                        saveCache(context, PROVIDER_STUDIO, ordered)
+                        return ApiTestResult(
+                            ok = true,
+                            message = "المفتاح متصل عبر Google AI Studio (ضغط مؤقت، سيتبدّل النموذج تلقائياً)",
+                            model = model
+                        )
+                    }
+                    CallStatus.AUTH_ERROR -> {
+                        studioError = "AI Studio (${res.httpCode}): ${res.errorMessage}"
+                        break
+                    }
+                    else -> {
+                        if (studioError.isEmpty() && res.errorMessage.isNotBlank()) {
+                            studioError = "AI Studio (${res.httpCode}): ${res.errorMessage}"
+                        }
                     }
                 }
             }
         }
 
-        return ApiTestResult(
-            ok = false,
-            message = if (primaryError.isNotEmpty()) {
-                "فشل التحقق: $primaryError"
-            } else {
-                "تعذّر الاتصال بمحرك الذكاء، تحقق من الإنترنت والمفتاح"
+        // 2) المسار الاحتياطي: Vertex AI فقط إذا فشل AI Studio وكان المفتاح يبدأ بـ AQ.
+        var vertexError = ""
+        if (apiKey.startsWith("AQ.")) {
+            for (provider in listOf(PROVIDER_VERTEX_V1, PROVIDER_VERTEX_BETA)) {
+                for (model in VERTEX_FALLBACK_MODELS) {
+                    val res = executeHttpCall(
+                        provider = provider,
+                        model = model,
+                        apiKey = apiKey,
+                        promptText = "Reply with OK",
+                        maxOutputTokens = 24,
+                        jsonMode = false
+                    )
+                    when (res.status) {
+                        CallStatus.SUCCESS -> {
+                            val ordered = listOf(model) + VERTEX_FALLBACK_MODELS.filter { it != model }
+                            saveCache(context, provider, ordered)
+                            VyronEventBus.recordAiUsage(context, model, res.tokens)
+                            return ApiTestResult(
+                                ok = true,
+                                message = "تم الاتصال بنجاح عبر Vertex AI — الذكاء الهجين مفعّل الآن",
+                                model = model
+                            )
+                        }
+                        CallStatus.AUTH_ERROR -> {
+                            vertexError = "Vertex AI (${res.httpCode}): ${res.errorMessage}"
+                            break
+                        }
+                        else -> {
+                            if (vertexError.isEmpty() && res.errorMessage.isNotBlank()) {
+                                vertexError = "Vertex AI (${res.httpCode}): ${res.errorMessage}"
+                            }
+                        }
+                    }
+                }
+                if (vertexError.isNotEmpty()) break
             }
-        )
+        }
+
+        val finalReason = when {
+            studioError.isNotEmpty() -> studioError
+            vertexError.isNotEmpty() -> vertexError
+            else -> "تعذّر الاتصال بخوادم Google، تحقق من الإنترنت والمفتاح"
+        }
+        return ApiTestResult(false, "فشل التحقق: $finalReason")
     }
 
     fun planNextStep(
@@ -269,7 +241,7 @@ object VyronAiPlanner {
             )
         }
 
-        loadCacheIfNeeded(context, apiKey)
+        loadCacheIfNeeded(context)
 
         val historyText = if (recentHistory.isEmpty()) {
             "none"
@@ -277,64 +249,53 @@ object VyronAiPlanner {
             recentHistory.takeLast(4).joinToString(" -> ")
         }
 
-        // دمج التعليمات المختصرة مع حالة الشاشة في رسالة واحدة لضمان توافق 100% مع كل الإصدارات
         val combinedPrompt = "$SYSTEM_PROMPT\n\nGoal:$goal\nDone:$historyText\n${snapshot.compactText}"
         val now = System.currentTimeMillis()
         var lastError = "تعذر الاتصال بمحرك الذكاء"
 
-        val providersToTry = if (apiKey.startsWith("AQ.")) {
-            listOf(cachedProvider, PROVIDER_VERTEX_V1, PROVIDER_VERTEX_BETA)
-                .filter { it.isNotEmpty() }
-                .distinct()
-        } else {
-            listOf(PROVIDER_STUDIO)
-        }
-
+        val provider = cachedProvider.ifEmpty { PROVIDER_STUDIO }
         val modelsToTry = if (cachedModels.isNotEmpty()) {
             cachedModels
-        } else if (apiKey.startsWith("AQ.")) {
-            VERTEX_MODELS
-        } else {
+        } else if (provider == PROVIDER_STUDIO) {
             STUDIO_FALLBACK_MODELS
+        } else {
+            VERTEX_FALLBACK_MODELS
         }
 
-        for (provider in providersToTry) {
-            for (model in modelsToTry) {
-                val blockedUntil = modelCooldownUntil[model] ?: 0L
-                if (now < blockedUntil) continue
+        for (model in modelsToTry) {
+            val blockedUntil = modelCooldownUntil[model] ?: 0L
+            if (now < blockedUntil) continue
 
-                val res = executeHttpCall(
-                    endpoint = buildEndpoint(provider, model, apiKey),
-                    promptText = combinedPrompt,
-                    maxOutputTokens = 140,
-                    jsonMode = true
-                )
-                when (res.status) {
-                    CallStatus.SUCCESS -> {
-                        if (provider != cachedProvider) {
-                            saveCache(context, provider, modelsToTry)
-                        }
-                        val decision = parseDecision(res.rawText, model, res.tokens)
-                        VyronEventBus.recordAiUsage(context, model, res.tokens)
-                        return decision
-                    }
-                    CallStatus.RATE_LIMITED -> {
-                        modelCooldownUntil[model] = System.currentTimeMillis() + 65_000L
-                        lastError = "امتلاء حصة مؤقتة — جاري التبديل تلقائياً"
-                    }
-                    CallStatus.MODEL_UNAVAILABLE -> {
-                        modelCooldownUntil[model] = System.currentTimeMillis() + 20 * 60_000L
-                        lastError = res.errorMessage
-                    }
-                    CallStatus.AUTH_ERROR -> {
-                        return VyronAiDecision(
-                            action = "error",
-                            summary = "المفتاح مرفوض (${res.httpCode}) — اختبره في الإعدادات"
-                        )
-                    }
-                    CallStatus.NETWORK_ERROR -> {
-                        lastError = res.errorMessage
-                    }
+            val res = executeHttpCall(
+                provider = provider,
+                model = model,
+                apiKey = apiKey,
+                promptText = combinedPrompt,
+                maxOutputTokens = 260,
+                jsonMode = true
+            )
+            when (res.status) {
+                CallStatus.SUCCESS -> {
+                    val decision = parseDecision(res.rawText, model, res.tokens)
+                    VyronEventBus.recordAiUsage(context, model, res.tokens)
+                    return decision
+                }
+                CallStatus.RATE_LIMITED -> {
+                    modelCooldownUntil[model] = System.currentTimeMillis() + 65_000L
+                    lastError = "امتلاء حصة مؤقتة — جاري التبديل تلقائياً"
+                }
+                CallStatus.MODEL_UNAVAILABLE -> {
+                    modelCooldownUntil[model] = System.currentTimeMillis() + 20 * 60_000L
+                    lastError = res.errorMessage
+                }
+                CallStatus.AUTH_ERROR -> {
+                    return VyronAiDecision(
+                        action = "error",
+                        summary = "المفتاح مرفوض (${res.httpCode}) — أعد اختباره في الإعدادات"
+                    )
+                }
+                CallStatus.NETWORK_ERROR -> {
+                    lastError = res.errorMessage
                 }
             }
         }
@@ -352,12 +313,12 @@ object VyronAiPlanner {
     private fun fetchAiStudioModels(apiKey: String): DiscoveryResult {
         var conn: HttpURLConnection? = null
         return try {
-            val encodedKey = URLEncoder.encode(apiKey.trim(), "UTF-8")
-            val url = "https://generativelanguage.googleapis.com/v1beta/models?key=$encodedKey"
+            val url = "https://generativelanguage.googleapis.com/v1beta/models"
             conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 8000
                 readTimeout = 10000
+                setRequestProperty("x-goog-api-key", apiKey.trim())
             }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
@@ -377,7 +338,8 @@ object VyronAiPlanner {
             val valid = mutableListOf<String>()
             val excludedTerms = listOf(
                 "embedding", "tts", "image", "imagen", "veo", "audio",
-                "aqa", "robotics", "computer-use", "gemma", "learnlm"
+                "aqa", "robotics", "computer-use", "gemma", "learnlm",
+                "deep-research", "omni"
             )
 
             for (i in 0 until arr.length()) {
@@ -398,7 +360,7 @@ object VyronAiPlanner {
                 if (supportsGenerate) valid.add(shortName)
             }
 
-            val sorted = valid.distinct().sortedBy { rankModelForCost(it) }.take(6)
+            val sorted = valid.distinct().sortedBy { rankModelForCost(it) }.take(8)
             DiscoveryResult(models = sorted, httpCode = code)
         } catch (e: Exception) {
             DiscoveryResult(errorMessage = e.message ?: "خطأ شبكة")
@@ -412,17 +374,18 @@ object VyronAiPlanner {
         val tier = when {
             n.contains("flash-lite") -> 0
             n.contains("flash") -> 10
-            n.contains("pro") -> 30
-            else -> 50
+            n.contains("pro") -> 40
+            else -> 60
         }
-        val versionBonus = when {
-            n.contains("2.5") -> 0
-            n.contains("3") -> 1
-            n.contains("2.0") -> 3
-            else -> 5
+        val versionRank = when {
+            n.contains("3.8") || n.contains("3.5") -> 0
+            n.contains("3.6") || n.contains("3.1") || n.contains("3-") -> 1
+            n.contains("2.5") -> 2
+            n.contains("2.0") -> 4
+            else -> 6
         }
-        val previewPenalty = if (n.contains("exp") || n.contains("preview")) 2 else 0
-        return tier + versionBonus + previewPenalty
+        val previewPenalty = if (n.contains("exp")) 3 else if (n.contains("preview")) 1 else 0
+        return tier + versionRank + previewPenalty
     }
 
     private enum class CallStatus {
@@ -438,19 +401,25 @@ object VyronAiPlanner {
     )
 
     private fun executeHttpCall(
-        endpoint: String,
+        provider: String,
+        model: String,
+        apiKey: String,
         promptText: String,
         maxOutputTokens: Int,
         jsonMode: Boolean
     ): RawCallResult {
         var conn: HttpURLConnection? = null
         return try {
+            val endpoint = buildEndpoint(provider, model, apiKey)
             conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 9000
                 readTimeout = 14000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                if (provider == PROVIDER_STUDIO) {
+                    setRequestProperty("x-goog-api-key", apiKey.trim())
+                }
             }
 
             val genConfig = JSONObject()
