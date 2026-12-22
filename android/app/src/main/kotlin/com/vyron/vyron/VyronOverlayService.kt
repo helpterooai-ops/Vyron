@@ -59,12 +59,13 @@ class VyronOverlayService : Service() {
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var isListeningActive = false
+    private var sessionHandled = false
     private var restartRunnable: Runnable? = null
+    private var partialCommitRunnable: Runnable? = null
 
     private var latestPartialText = ""
     private var latestPartialTime = 0L
 
-    // صيغ نطق كلمة النداء التي يلتقطها محرك الصوت العربي
     private val wakeWords = listOf(
         "يا فايرون", "يا فيرون", "يا بايرون",
         "فايرون", "فيرون", "بايرون", "فايرن"
@@ -76,9 +77,9 @@ class VyronOverlayService : Service() {
 
     private val commandPrefixes = listOf(
         "افتح", "شغل", "ادخل", "روح", "ابحث", "بحث", "دور",
-        "اكتب", "سجل", "علق", "تعليق", "رد على", "كلم", "راسل",
+        "اكتب", "سجل", "علق", "تعليق", "رد على", "كلم", "راسل", "اتصل",
         "اضغط", "انقر", "دوس", "ارسل", "ارسال", "احذف", "امسح",
-        "انكش", "قلب", "مرر", "سوي", "حط", "اعجاب", "لايك",
+        "انكش", "قلب", "مرر", "سوي", "حط", "اعجاب", "لايك", "كبر",
         "الفيديو", "اللي بعده", "اللي قبله", "التالي", "السابق",
         "انزل", "اطلع", "اسحب", "رجوع", "ارجع", "الرئيسيه", "الهوم",
         "الشاشه الرئيسيه", "الاشعارات", "الاخيره", "توقف", "وقف", "شوف", "اقرا"
@@ -99,14 +100,14 @@ class VyronOverlayService : Service() {
             } else {
                 orbView?.setStateVisual(listening = VyronEventBus.autoListenEnabled, executing = false)
                 if (VyronEventBus.autoListenEnabled) {
-                    scheduleRestart(240L)
+                    scheduleRestart(180L)
                 }
             }
         }
         VyronEventBus.onConfigUpdated = {
             if (VyronEventBus.autoListenEnabled && !VyronEventBus.isExecutingCommand) {
                 orbView?.setStateVisual(listening = true, executing = false)
-                scheduleRestart(120L)
+                scheduleRestart(100L)
             } else if (!VyronEventBus.autoListenEnabled) {
                 pauseListening()
                 orbView?.setStateVisual(listening = false, executing = false)
@@ -121,7 +122,7 @@ class VyronOverlayService : Service() {
 
         if (VyronEventBus.autoListenEnabled) {
             ensureRecognizerReady()
-            scheduleRestart(180L)
+            scheduleRestart(150L)
         }
     }
 
@@ -133,6 +134,7 @@ class VyronOverlayService : Service() {
         VyronEventBus.onExecutionStateChanged = null
         VyronEventBus.onConfigUpdated = null
         cancelRestart()
+        cancelPartialCommit()
         destroyRecognizer()
         releaseTemporaryAudioFocus()
         removeTopBar()
@@ -143,7 +145,6 @@ class VyronOverlayService : Service() {
         super.onDestroy()
     }
 
-    /** كشف تشغيل وسائط/فيديو (تيك توك، يوتيوب، إلخ) لحماية الاستماع من صوت التطبيق */
     private fun isMediaAudioActiveNow(): Boolean {
         if (audioManager.isMusicActive) return true
         val pkg = VyronAccessibilityService.instance?.currentForegroundPackage() ?: ""
@@ -151,7 +152,6 @@ class VyronOverlayService : Service() {
             audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) > 0
     }
 
-    /** إيقاف أو خفض صوت تيك توك/يوتيوب مؤقتاً أثناء حديث المستخدم عبر الشريط العلوي */
     private fun requestTemporaryAudioFocus() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -340,8 +340,6 @@ class VyronOverlayService : Service() {
     private fun openTopCommandBar() {
         if (topBarContainer != null) return
         orbView?.visibility = View.GONE
-
-        // إيقاف صوت الفيديو مؤقتاً أثناء حديثك حتى يسمعك ڤايرون بوضوح تام
         requestTemporaryAudioFocus()
 
         val (wm, winType) = resolveOverlayHost()
@@ -376,7 +374,7 @@ class VyronOverlayService : Service() {
                 VyronEventBus.autoListenEnabled = !VyronEventBus.autoListenEnabled
                 if (VyronEventBus.autoListenEnabled) {
                     commandInput?.hint = "يستمع الآن... تحدّث أو اكتب أمراً"
-                    scheduleRestart(80L)
+                    scheduleRestart(70L)
                 } else {
                     pauseListening()
                     commandInput?.hint = "الاستماع متوقف — اكتب أمرك هنا"
@@ -469,12 +467,11 @@ class VyronOverlayService : Service() {
 
         pill.translationY = -dp(90).toFloat()
         pill.alpha = 0f
-        pill.animate().translationY(0f).alpha(1f).setDuration(240).start()
+        pill.animate().translationY(0f).alpha(1f).setDuration(220).start()
 
-        // إعادة تشغيل جلسة استماع نظيفة فور إيقاف صوت الوسائط
         pauseListening()
         if (VyronEventBus.autoListenEnabled) {
-            scheduleRestart(80L)
+            scheduleRestart(70L)
         }
     }
 
@@ -512,22 +509,16 @@ class VyronOverlayService : Service() {
                 acc.executeCommand(cmd)
             } else {
                 VyronEventBus.emit("error", "فعّل صلاحية إمكانية الوصول لڤايرون أولاً")
-                if (VyronEventBus.autoListenEnabled) scheduleRestart(900L)
+                if (VyronEventBus.autoListenEnabled) scheduleRestart(800L)
             }
-        }, 120L)
+        }, 90L)
     }
 
-    /**
-     * فلتر الأوامر الذكي مع حماية صوت الوسائط:
-     * - أثناء تشغيل فيديو في تيك توك/يوتيوب: يتجاهل كل صوت الفيديو ولا يستجيب إلا لكلمة النداء «ڤايرون»
-     * - خارج تشغيل الوسائط: يستجيب للأوامر المباشرة والاختصارات وكلمة النداء
-     */
     private fun extractCommandOrNull(rawSpeech: String): String? {
         val cleaned = rawSpeech.trim()
         val norm = normalizeArabic(cleaned)
         if (norm.length < 2) return null
 
-        // 1. تأكيد أو إلغاء درع الأمان مقبول دائماً
         if (VyronEventBus.pendingSensitiveTarget != null) {
             if (norm == "تاكيد" || norm == "نعم" || norm == "تم" || norm == "موافق" ||
                 norm == "الغاء" || norm == "لا" || norm == "توقف"
@@ -536,23 +527,20 @@ class VyronOverlayService : Service() {
             }
         }
 
-        // 2. فحص وجود كلمة النداء (ڤايرون) — تعمل في كل الأحوال حتى أثناء الفيديو
         val afterWake = extractAfterWakeWord(cleaned, norm)
         if (afterWake != null) {
             return afterWake
         }
 
-        // 3. حماية الوسائط: إذا كان تيك توك أو يوتيوب يبث صوتاً الآن، تجاهل كلام الفيديو تماماً
+        // حماية صوت الوسائط: أثناء تشغيل تيك توك أو يوتيوب لا يستمع إلا لكلمة النداء «ڤايرون»
         if (VyronEventBus.mediaProtection && isMediaAudioActiveNow()) {
             return null
         }
 
-        // تجاهل الجمل السردية الطويلة جداً بدون كلمة نداء (غالباً حديث جانبي)
-        if (norm.split(Regex("\\s+")).size > 14) {
+        if (norm.split(Regex("\\s+")).size > 24) {
             return null
         }
 
-        // 4. مطابقة الاختصارات الصوتية المخصصة
         for (routine in VyronEventBus.routines) {
             val trig = normalizeArabic(routine.trigger)
             if (trig.isNotEmpty() && (norm == trig || norm.contains(trig))) {
@@ -560,7 +548,6 @@ class VyronOverlayService : Service() {
             }
         }
 
-        // 5. أفعال الأوامر المباشرة
         for (prefix in commandPrefixes) {
             if (norm == prefix || norm.startsWith("$prefix ")) {
                 return cleaned
@@ -596,7 +583,9 @@ class VyronOverlayService : Service() {
         val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
+                sessionHandled = false
                 latestPartialText = ""
+                cancelPartialCommit()
                 updateMicIndicator(true)
             }
 
@@ -610,11 +599,13 @@ class VyronOverlayService : Service() {
 
             override fun onError(error: Int) {
                 isListeningActive = false
+                cancelPartialCommit()
+                if (sessionHandled) return
 
                 val rescued = latestPartialText.trim()
                 val ageMs = System.currentTimeMillis() - latestPartialTime
                 latestPartialText = ""
-                if (rescued.isNotEmpty() && ageMs < 3500L &&
+                if (rescued.isNotEmpty() && ageMs < 2400L &&
                     (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
                 ) {
                     if (processSpokenText(rescued)) return
@@ -622,36 +613,44 @@ class VyronOverlayService : Service() {
 
                 val delay = when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH,
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 100L
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 450L
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 90L
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 400L
                     SpeechRecognizer.ERROR_CLIENT,
                     SpeechRecognizer.ERROR_AUDIO,
                     SpeechRecognizer.ERROR_SERVER -> {
                         destroyRecognizer()
-                        650L
+                        600L
                     }
-                    else -> 500L
+                    else -> 450L
                 }
                 scheduleRestart(delay)
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
+                if (sessionHandled) return
                 val text = partialResults
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()
                     ?.trim()
-                if (!text.isNullOrEmpty()) {
+                if (!text.isNullOrEmpty() && text != latestPartialText) {
                     latestPartialText = text
                     latestPartialTime = System.currentTimeMillis()
                     if (topBarContainer != null) {
                         commandInput?.setText(text)
                         commandInput?.setSelection(text.length)
                     }
+                    // مؤقت استقرار ذكي (850ms): ينفّذ الأمر بسرعة فور توقفك عن الكلام بدون انتظار مهلة النظام الطويلة
+                    schedulePartialCommit(text)
                 }
             }
 
             override fun onResults(results: Bundle?) {
                 isListeningActive = false
+                cancelPartialCommit()
+                if (sessionHandled) return
+
+                val scores = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
+                val confidence = if (scores != null && scores.isNotEmpty()) scores[0] else 1.0f
                 val spoken = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()
@@ -659,10 +658,11 @@ class VyronOverlayService : Service() {
                     ?: latestPartialText.trim()
                 latestPartialText = ""
 
-                if (spoken.isNotEmpty() && processSpokenText(spoken)) {
-                    return
+                // تجاهل الضجة والأصوات غير الواضحة منخفضة الثقة
+                if (spoken.isNotEmpty() && (confidence < 0f || confidence >= 0.42f)) {
+                    if (processSpokenText(spoken)) return
                 }
-                scheduleRestart(90L)
+                scheduleRestart(80L)
             }
 
             override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -670,9 +670,36 @@ class VyronOverlayService : Service() {
         speechRecognizer = recognizer
     }
 
+    private fun schedulePartialCommit(candidateText: String) {
+        cancelPartialCommit()
+        val cmd = if (topBarContainer != null) candidateText else extractCommandOrNull(candidateText)
+        if (cmd == null) return
+
+        val r = Runnable {
+            if (!sessionHandled && candidateText == latestPartialText) {
+                if (processSpokenText(candidateText)) {
+                    try {
+                        speechRecognizer?.stopListening()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+        partialCommitRunnable = r
+        mainHandler.postDelayed(r, 850L)
+    }
+
+    private fun cancelPartialCommit() {
+        partialCommitRunnable?.let { mainHandler.removeCallbacks(it) }
+        partialCommitRunnable = null
+    }
+
     private fun processSpokenText(spoken: String): Boolean {
+        if (sessionHandled) return false
         val cmd = if (topBarContainer != null) spoken else extractCommandOrNull(spoken)
         if (cmd != null) {
+            sessionHandled = true
+            cancelPartialCommit()
             if (topBarContainer != null) closeTopCommandBar()
             VyronEventBus.emit("heard", "سمعت: «$cmd»")
             triggerAccessibilityCommand(cmd)
@@ -696,6 +723,7 @@ class VyronOverlayService : Service() {
 
     private fun pauseListening() {
         cancelRestart()
+        cancelPartialCommit()
         isListeningActive = false
         latestPartialText = ""
         try {
@@ -706,6 +734,7 @@ class VyronOverlayService : Service() {
     }
 
     private fun destroyRecognizer() {
+        cancelPartialCommit()
         isListeningActive = false
         latestPartialText = ""
         speechRecognizer?.let {
@@ -729,18 +758,19 @@ class VyronOverlayService : Service() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-SA")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 4500L)
+            // استجابة خفيفة وسريعة بدون إبقاء الميكروفون مفتوحاً للضجة بعد انتهاء كلامك
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 750L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 550L)
         }
 
         try {
+            sessionHandled = false
             isListeningActive = true
             recognizer.startListening(intent)
         } catch (_: Exception) {
             isListeningActive = false
             destroyRecognizer()
-            scheduleRestart(700L)
+            scheduleRestart(600L)
         }
     }
 
