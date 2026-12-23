@@ -1,4 +1,4 @@
-package com.vyron.vyron
+package com.vyron.vyron.bridge
 
 import android.Manifest
 import android.content.ComponentName
@@ -6,15 +6,21 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.provider.Settings
 import android.text.TextUtils
+import com.vyron.vyron.accessibility.VyronAccessibilityService
+import com.vyron.vyron.agent.DualModelProvider
+import com.vyron.vyron.agent.GeminiUnifiedProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
-import java.util.concurrent.Executors
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : FlutterActivity() {
 
@@ -22,9 +28,13 @@ class MainActivity : FlutterActivity() {
     private val eventChannelName = "com.vyron/events"
     private val micRequestCode = 7701
 
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val bgExecutor = Executors.newSingleThreadExecutor()
+    private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var pendingMicResult: MethodChannel.Result? = null
+
+    override fun onDestroy() {
+        activityScope.cancel()
+        super.onDestroy()
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -84,9 +94,7 @@ class MainActivity : FlutterActivity() {
                             result.success(true)
                         }
                     }
-                    "isAgentRunning" -> {
-                        result.success(VyronEventBus.isOverlayRunning)
-                    }
+                    "isAgentRunning" -> result.success(VyronEventBus.isOverlayRunning)
                     "startAgent" -> {
                         VyronEventBus.applyConfig(this, call.arguments as? Map<*, *>)
                         if (!canDrawOverlays()) {
@@ -111,17 +119,38 @@ class MainActivity : FlutterActivity() {
                     }
                     "testApiKey" -> {
                         val key = call.argument<String>("apiKey") ?: ""
-                        bgExecutor.execute {
-                            val testRes = VyronAiPlanner.testConnection(this, key)
-                            mainHandler.post {
-                                result.success(
-                                    mapOf(
-                                        "ok" to testRes.ok,
-                                        "message" to testRes.message,
-                                        "model" to testRes.model
-                                    )
-                                )
+                        activityScope.launch {
+                            val testRes = withContext(Dispatchers.IO) {
+                                GeminiUnifiedProvider(applicationContext, key).testConnection()
                             }
+                            if (testRes.ok && testRes.model.isNotBlank()) {
+                                VyronEventBus.recordAiUsage(applicationContext, testRes.model, 0)
+                            }
+                            result.success(
+                                mapOf(
+                                    "ok" to testRes.ok,
+                                    "message" to testRes.message,
+                                    "model" to testRes.model
+                                )
+                            )
+                        }
+                    }
+                    "testGroundingProvider" -> {
+                        val baseUrl = call.argument<String>("baseUrl") ?: ""
+                        val apiKey = call.argument<String>("apiKey") ?: ""
+                        val model = call.argument<String>("model") ?: ""
+                        activityScope.launch {
+                            val testRes = withContext(Dispatchers.IO) {
+                                val gemini = GeminiUnifiedProvider(applicationContext, VyronEventBus.geminiApiKey)
+                                DualModelProvider(gemini, baseUrl, apiKey, model).testGroundingConnection()
+                            }
+                            result.success(
+                                mapOf(
+                                    "ok" to testRes.ok,
+                                    "message" to testRes.message,
+                                    "model" to testRes.model
+                                )
+                            )
                         }
                     }
                     "getAiStats" -> {
@@ -145,9 +174,13 @@ class MainActivity : FlutterActivity() {
                             acc.executeCommand(cmd)
                             result.success(true)
                         } else {
-                            VyronEventBus.emit("error", "فعّل صلاحية إمكانية الوصول أولاً")
+                            VyronEventBus.emit("error", "فعّل صلاحية إمكانية الوصول لڤايرون أولاً")
                             result.success(false)
                         }
+                    }
+                    "cancelTask" -> {
+                        VyronAccessibilityService.instance?.cancelActiveTask("تم إيقاف المهمة من التطبيق")
+                        result.success(true)
                     }
                     else -> result.notImplemented()
                 }

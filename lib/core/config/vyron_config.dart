@@ -62,10 +62,17 @@ class AgentLogEntry {
 class VyronConfigState {
   final String geminiApiKey;
   final bool apiVerified;
-  final String aiMode; // 'hybrid' | 'ai_only' | 'local_only'
+  final String providerMode; // 'unified' | 'dual'
+  final String groundingBaseUrl;
+  final String groundingApiKey;
+  final String groundingModel;
+  final bool groundingVerified;
+  final bool wakeWordEnabled;
+  final String sttProvider; // 'gemini_audio' | 'whisper_api'
+  final String sttBaseUrl;
+  final String sttApiKey;
+  final String sttModel;
   final int maxSteps;
-  final String typingSpeed; // 'normal' | 'fast' | 'ultra'
-  final bool humanAppLaunch;
   final bool mediaProtection;
   final bool riskGate;
   final bool whisperMode;
@@ -79,10 +86,17 @@ class VyronConfigState {
   const VyronConfigState({
     this.geminiApiKey = '',
     this.apiVerified = false,
-    this.aiMode = 'hybrid',
-    this.maxSteps = 10,
-    this.typingSpeed = 'fast',
-    this.humanAppLaunch = true,
+    this.providerMode = 'unified',
+    this.groundingBaseUrl = 'https://openrouter.ai/api/v1',
+    this.groundingApiKey = '',
+    this.groundingModel = 'bytedance/ui-tars-1.5-7b',
+    this.groundingVerified = false,
+    this.wakeWordEnabled = true,
+    this.sttProvider = 'gemini_audio',
+    this.sttBaseUrl = 'https://api.groq.com/openai/v1/audio/transcriptions',
+    this.sttApiKey = '',
+    this.sttModel = 'whisper-large-v3-turbo',
+    this.maxSteps = 12,
     this.mediaProtection = true,
     this.riskGate = true,
     this.whisperMode = true,
@@ -96,12 +110,21 @@ class VyronConfigState {
 
   bool get hasApiKey => geminiApiKey.trim().isNotEmpty;
 
+  // للتوافق مع بطاقة الحالة في الشاشة الرئيسية
+  String get aiMode => providerMode;
+
   Map<String, dynamic> toNativePayload() => {
         'apiKey': geminiApiKey.trim(),
-        'aiMode': aiMode,
+        'providerMode': providerMode,
+        'groundingBaseUrl': groundingBaseUrl.trim(),
+        'groundingApiKey': groundingApiKey.trim(),
+        'groundingModel': groundingModel.trim(),
+        'wakeWordEnabled': wakeWordEnabled,
+        'sttProvider': sttProvider,
+        'sttBaseUrl': sttBaseUrl.trim(),
+        'sttApiKey': sttApiKey.trim(),
+        'sttModel': sttModel.trim(),
         'maxSteps': maxSteps,
-        'typingSpeed': typingSpeed,
-        'humanAppLaunch': humanAppLaunch,
         'mediaProtection': mediaProtection,
         'riskGate': riskGate,
         'whisperMode': whisperMode,
@@ -120,10 +143,17 @@ class VyronConfigState {
   VyronConfigState copyWith({
     String? geminiApiKey,
     bool? apiVerified,
-    String? aiMode,
+    String? providerMode,
+    String? groundingBaseUrl,
+    String? groundingApiKey,
+    String? groundingModel,
+    bool? groundingVerified,
+    bool? wakeWordEnabled,
+    String? sttProvider,
+    String? sttBaseUrl,
+    String? sttApiKey,
+    String? sttModel,
     int? maxSteps,
-    String? typingSpeed,
-    bool? humanAppLaunch,
     bool? mediaProtection,
     bool? riskGate,
     bool? whisperMode,
@@ -137,10 +167,17 @@ class VyronConfigState {
     return VyronConfigState(
       geminiApiKey: geminiApiKey ?? this.geminiApiKey,
       apiVerified: apiVerified ?? this.apiVerified,
-      aiMode: aiMode ?? this.aiMode,
+      providerMode: providerMode ?? this.providerMode,
+      groundingBaseUrl: groundingBaseUrl ?? this.groundingBaseUrl,
+      groundingApiKey: groundingApiKey ?? this.groundingApiKey,
+      groundingModel: groundingModel ?? this.groundingModel,
+      groundingVerified: groundingVerified ?? this.groundingVerified,
+      wakeWordEnabled: wakeWordEnabled ?? this.wakeWordEnabled,
+      sttProvider: sttProvider ?? this.sttProvider,
+      sttBaseUrl: sttBaseUrl ?? this.sttBaseUrl,
+      sttApiKey: sttApiKey ?? this.sttApiKey,
+      sttModel: sttModel ?? this.sttModel,
       maxSteps: maxSteps ?? this.maxSteps,
-      typingSpeed: typingSpeed ?? this.typingSpeed,
-      humanAppLaunch: humanAppLaunch ?? this.humanAppLaunch,
       mediaProtection: mediaProtection ?? this.mediaProtection,
       riskGate: riskGate ?? this.riskGate,
       whisperMode: whisperMode ?? this.whisperMode,
@@ -157,10 +194,17 @@ class VyronConfigState {
 class VyronConfigNotifier extends Notifier<VyronConfigState> {
   static const _kApiKey = 'vyron_gemini_api_key';
   static const _kApiVerified = 'vyron_api_verified';
-  static const _kAiMode = 'vyron_ai_mode';
+  static const _kProviderMode = 'vyron_provider_mode';
+  static const _kGroundingBaseUrl = 'vyron_grounding_base_url';
+  static const _kGroundingApiKey = 'vyron_grounding_api_key';
+  static const _kGroundingModel = 'vyron_grounding_model';
+  static const _kGroundingVerified = 'vyron_grounding_verified';
+  static const _kWakeWord = 'vyron_wake_word_enabled';
+  static const _kSttProvider = 'vyron_stt_provider';
+  static const _kSttBaseUrl = 'vyron_stt_base_url';
+  static const _kSttApiKey = 'vyron_stt_api_key';
+  static const _kSttModel = 'vyron_stt_model';
   static const _kMaxSteps = 'vyron_max_steps';
-  static const _kTypingSpeed = 'vyron_typing_speed';
-  static const _kHumanLaunch = 'vyron_human_app_launch';
   static const _kMediaProtection = 'vyron_media_protection';
   static const _kRiskGate = 'vyron_risk_gate';
   static const _kWhisper = 'vyron_whisper_mode';
@@ -217,10 +261,20 @@ class VyronConfigNotifier extends Notifier<VyronConfigState> {
     state = state.copyWith(
       geminiApiKey: prefs.getString(_kApiKey) ?? '',
       apiVerified: prefs.getBool(_kApiVerified) ?? false,
-      aiMode: prefs.getString(_kAiMode) ?? 'hybrid',
-      maxSteps: prefs.getInt(_kMaxSteps) ?? 10,
-      typingSpeed: prefs.getString(_kTypingSpeed) ?? 'fast',
-      humanAppLaunch: prefs.getBool(_kHumanLaunch) ?? true,
+      providerMode: prefs.getString(_kProviderMode) ?? 'unified',
+      groundingBaseUrl:
+          prefs.getString(_kGroundingBaseUrl) ?? 'https://openrouter.ai/api/v1',
+      groundingApiKey: prefs.getString(_kGroundingApiKey) ?? '',
+      groundingModel:
+          prefs.getString(_kGroundingModel) ?? 'bytedance/ui-tars-1.5-7b',
+      groundingVerified: prefs.getBool(_kGroundingVerified) ?? false,
+      wakeWordEnabled: prefs.getBool(_kWakeWord) ?? true,
+      sttProvider: prefs.getString(_kSttProvider) ?? 'gemini_audio',
+      sttBaseUrl: prefs.getString(_kSttBaseUrl) ??
+          'https://api.groq.com/openai/v1/audio/transcriptions',
+      sttApiKey: prefs.getString(_kSttApiKey) ?? '',
+      sttModel: prefs.getString(_kSttModel) ?? 'whisper-large-v3-turbo',
+      maxSteps: prefs.getInt(_kMaxSteps) ?? 12,
       mediaProtection: prefs.getBool(_kMediaProtection) ?? true,
       riskGate: prefs.getBool(_kRiskGate) ?? true,
       whisperMode: prefs.getBool(_kWhisper) ?? true,
@@ -238,10 +292,17 @@ class VyronConfigNotifier extends Notifier<VyronConfigState> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kApiKey, state.geminiApiKey);
     await prefs.setBool(_kApiVerified, state.apiVerified);
-    await prefs.setString(_kAiMode, state.aiMode);
+    await prefs.setString(_kProviderMode, state.providerMode);
+    await prefs.setString(_kGroundingBaseUrl, state.groundingBaseUrl);
+    await prefs.setString(_kGroundingApiKey, state.groundingApiKey);
+    await prefs.setString(_kGroundingModel, state.groundingModel);
+    await prefs.setBool(_kGroundingVerified, state.groundingVerified);
+    await prefs.setBool(_kWakeWord, state.wakeWordEnabled);
+    await prefs.setString(_kSttProvider, state.sttProvider);
+    await prefs.setString(_kSttBaseUrl, state.sttBaseUrl);
+    await prefs.setString(_kSttApiKey, state.sttApiKey);
+    await prefs.setString(_kSttModel, state.sttModel);
     await prefs.setInt(_kMaxSteps, state.maxSteps);
-    await prefs.setString(_kTypingSpeed, state.typingSpeed);
-    await prefs.setBool(_kHumanLaunch, state.humanAppLaunch);
     await prefs.setBool(_kMediaProtection, state.mediaProtection);
     await prefs.setBool(_kRiskGate, state.riskGate);
     await prefs.setBool(_kWhisper, state.whisperMode);
@@ -261,7 +322,7 @@ class VyronConfigNotifier extends Notifier<VyronConfigState> {
     if (trimmed.isEmpty) {
       return const VyronApiTestResult(
         ok: false,
-        message: 'تم مسح المفتاح — يعمل ڤايرون بالوضع المحلي فقط',
+        message: 'تم مسح مفتاح Gemini',
       );
     }
 
@@ -278,23 +339,56 @@ class VyronConfigNotifier extends Notifier<VyronConfigState> {
     return result;
   }
 
-  Future<void> setAiMode(String mode) async {
-    state = state.copyWith(aiMode: mode);
+  Future<VyronApiTestResult> saveAndTestGrounding({
+    required String baseUrl,
+    required String apiKey,
+    required String model,
+  }) async {
+    state = state.copyWith(
+      groundingBaseUrl: baseUrl.trim(),
+      groundingApiKey: apiKey.trim(),
+      groundingModel: model.trim(),
+      groundingVerified: false,
+    );
+    await _persistAndSync();
+
+    final result = await VyronBridge.testGroundingProvider(
+      baseUrl: baseUrl.trim(),
+      apiKey: apiKey.trim(),
+      model: model.trim(),
+    );
+    state = state.copyWith(groundingVerified: result.ok);
+    await _persistAndSync();
+    return result;
+  }
+
+  Future<void> setProviderMode(String mode) async {
+    state = state.copyWith(providerMode: mode == 'dual' ? 'dual' : 'unified');
+    await _persistAndSync();
+  }
+
+  Future<void> saveSttConfig({
+    required String provider,
+    required String baseUrl,
+    required String apiKey,
+    required String model,
+  }) async {
+    state = state.copyWith(
+      sttProvider: provider,
+      sttBaseUrl: baseUrl.trim(),
+      sttApiKey: apiKey.trim(),
+      sttModel: model.trim(),
+    );
+    await _persistAndSync();
+  }
+
+  Future<void> setWakeWordEnabled(bool value) async {
+    state = state.copyWith(wakeWordEnabled: value);
     await _persistAndSync();
   }
 
   Future<void> setMaxSteps(int steps) async {
     state = state.copyWith(maxSteps: steps);
-    await _persistAndSync();
-  }
-
-  Future<void> setTypingSpeed(String speed) async {
-    state = state.copyWith(typingSpeed: speed);
-    await _persistAndSync();
-  }
-
-  Future<void> setHumanAppLaunch(bool value) async {
-    state = state.copyWith(humanAppLaunch: value);
     await _persistAndSync();
   }
 
@@ -347,8 +441,7 @@ class VyronConfigNotifier extends Notifier<VyronConfigState> {
   }
 
   void recordEvent(VyronEvent event) {
-    final nextModel =
-        event.model.isNotEmpty ? event.model : state.activeModel;
+    final nextModel = event.model.isNotEmpty ? event.model : state.activeModel;
     final nextTokens =
         event.tokens > 0 ? state.totalTokens + event.tokens : state.totalTokens;
     final nextCalls = event.tokens > 0 ? state.totalCalls + 1 : state.totalCalls;
@@ -357,7 +450,7 @@ class VyronConfigNotifier extends Notifier<VyronConfigState> {
     if (event.message.isNotEmpty && event.type != 'service_state') {
       final entry = AgentLogEntry(
         message: event.message,
-        model: event.tokens > 0 ? 'ذكاء هجين' : 'محلي',
+        model: event.model.isNotEmpty ? event.model : 'محلي',
         tokens: event.tokens,
         timestamp: DateTime.now(),
       );

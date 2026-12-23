@@ -195,6 +195,37 @@ class VyronBridge {
     }
   }
 
+  static Future<VyronApiTestResult> testGroundingProvider({
+    required String baseUrl,
+    required String apiKey,
+    required String model,
+  }) async {
+    if (kIsWeb) {
+      return const VyronApiTestResult(
+        ok: true,
+        message: 'وضع المعاينة: تم حفظ إعدادات التوطين محلياً',
+      );
+    }
+    try {
+      final raw = await _method.invokeMethod('testGroundingProvider', {
+        'baseUrl': baseUrl.trim(),
+        'apiKey': apiKey.trim(),
+        'model': model.trim(),
+      });
+      final map = raw is Map ? raw : null;
+      return VyronApiTestResult(
+        ok: map?['ok'] == true,
+        message: map?['message']?.toString() ?? 'تعذّر الاتصال بمزوّد التوطين',
+        model: map?['model']?.toString() ?? '',
+      );
+    } catch (_) {
+      return const VyronApiTestResult(
+        ok: false,
+        message: 'تعذّر اختبار مزوّد التوطين',
+      );
+    }
+  }
+
   static Future<VyronAiStats> getAiStats() async {
     if (kIsWeb) {
       return const VyronAiStats(
@@ -231,6 +262,13 @@ class VyronBridge {
     if (kIsWeb) return;
     try {
       await _method.invokeMethod('executeCommand', {'command': command});
+    } catch (_) {}
+  }
+
+  static Future<void> cancelTask() async {
+    if (kIsWeb) return;
+    try {
+      await _method.invokeMethod('cancelTask');
     } catch (_) {}
   }
 }

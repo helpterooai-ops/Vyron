@@ -1,4 +1,4 @@
-package com.vyron.vyron
+package com.vyron.vyron.accessibility
 
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
@@ -16,6 +16,8 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.PathInterpolator
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 
 object VyronCursorOverlay {
 
@@ -27,7 +29,6 @@ object VyronCursorOverlay {
     fun ensureAttached(context: Context) {
         mainHandler.post {
             if (canvasView != null) return@post
-
             val acc = VyronAccessibilityService.instance
             val hostContext = acc ?: context.applicationContext
             val wm = hostContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -69,7 +70,7 @@ object VyronCursorOverlay {
 
     fun detach() {
         mainHandler.post {
-            hideRunnable?.let { mainHandler.removeCallbacks(it) }
+            cancelPendingHide()
             canvasView?.let { v ->
                 try {
                     activeWm?.removeView(v)
@@ -81,39 +82,42 @@ object VyronCursorOverlay {
         }
     }
 
-    fun setHiddenForCapture(hidden: Boolean) {
+    /** إخفاء/إظهار فوري للـ Overlay لمنع اعتراض اللمس أو الظهور في لقطة الشاشة */
+    fun setHiddenImmediate(hidden: Boolean) {
         mainHandler.post {
             canvasView?.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
         }
     }
 
-    fun moveAndTap(
+    suspend fun glideToPoint(
         context: Context,
         x: Float,
         y: Float,
-        isRiskWarning: Boolean = false,
-        onArrive: () -> Unit
+        isRiskWarning: Boolean = false
     ) {
         ensureAttached(context)
-        mainHandler.post {
-            cancelPendingHide()
-            val v = canvasView
-            if (v == null) {
-                onArrive()
-                return@post
+        suspendCancellableCoroutine { cont ->
+            mainHandler.post {
+                cancelPendingHide()
+                val v = canvasView
+                if (v == null) {
+                    if (cont.isActive) cont.resume(Unit)
+                    return@post
+                }
+                v.visibility = View.VISIBLE
+                v.glideTo(
+                    targetX = x,
+                    targetY = y,
+                    warning = isRiskWarning,
+                    pulseOnArrive = true
+                ) {
+                    if (cont.isActive) cont.resume(Unit)
+                }
             }
-            v.visibility = View.VISIBLE
-            v.glideTo(
-                targetX = x,
-                targetY = y,
-                warning = isRiskWarning,
-                pulseOnArrive = true,
-                onEnd = onArrive
-            )
         }
     }
 
-    fun animateSwipe(
+    fun showSwipePreview(
         context: Context,
         startX: Float,
         startY: Float,
@@ -125,11 +129,10 @@ object VyronCursorOverlay {
             cancelPendingHide()
             canvasView?.visibility = View.VISIBLE
             canvasView?.animateSwipePath(startX, startY, endX, endY)
-            scheduleHide(650L)
         }
     }
 
-    fun scheduleHide(delayMs: Long = 700L) {
+    fun scheduleHide(delayMs: Long = 550L) {
         mainHandler.post {
             cancelPendingHide()
             val r = Runnable { canvasView?.fadeOut() }
@@ -156,9 +159,7 @@ object VyronCursorOverlay {
         private var moveAnimator: ValueAnimator? = null
         private var pulseAnimator: ValueAnimator? = null
 
-        private val outerGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-        }
+        private val outerGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val glassBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
             color = Color.argb(204, 248, 251, 255)
@@ -172,9 +173,7 @@ object VyronCursorOverlay {
             style = Paint.Style.STROKE
             strokeWidth = dp(1.1f)
         }
-        private val coreDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-        }
+        private val coreDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = dp(2.0f)
@@ -191,7 +190,7 @@ object VyronCursorOverlay {
         }
 
         fun fadeOut() {
-            animate().alpha(0f).setDuration(200).withEndAction {
+            animate().alpha(0f).setDuration(180).withEndAction {
                 visible = false
                 invalidate()
             }.start()
@@ -216,11 +215,11 @@ object VyronCursorOverlay {
 
             val startX = screenX
             val startY = screenY
-            val ctrlX = (startX + targetX) * 0.5f + dp(14f)
-            val ctrlY = minOf(startY, targetY) - dp(14f)
+            val ctrlX = (startX + targetX) * 0.5f + dp(12f)
+            val ctrlY = minOf(startY, targetY) - dp(12f)
 
             val anim = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 230L
+                duration = 200L
                 interpolator = PathInterpolator(0.22f, 1f, 0.36f, 1f)
                 addUpdateListener { va ->
                     val t = va.animatedValue as Float
@@ -256,7 +255,7 @@ object VyronCursorOverlay {
             screenY = startY
 
             val anim = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 240L
+                duration = 220L
                 interpolator = PathInterpolator(0.25f, 0.85f, 0.25f, 1f)
                 addUpdateListener { va ->
                     val t = va.animatedValue as Float
@@ -272,16 +271,12 @@ object VyronCursorOverlay {
         private fun playTapPulse() {
             pulseAnimator?.cancel()
             pulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 300L
+                duration = 260L
                 addUpdateListener { va ->
                     val t = va.animatedValue as Float
-                    dotScale = if (t < 0.35f) {
-                        1f - (t / 0.35f) * 0.2f
-                    } else {
-                        0.8f + ((t - 0.35f) / 0.65f) * 0.2f
-                    }
-                    rippleRadius = dp(10f) + dp(19f) * t
-                    rippleAlpha = ((1f - t) * 205).toInt()
+                    dotScale = if (t < 0.35f) 1f - (t / 0.35f) * 0.2f else 0.8f + ((t - 0.35f) / 0.65f) * 0.2f
+                    rippleRadius = dp(10f) + dp(18f) * t
+                    rippleAlpha = ((1f - t) * 200).toInt()
                     invalidate()
                 }
             }
@@ -292,7 +287,6 @@ object VyronCursorOverlay {
             super.onDraw(canvas)
             if (!visible) return
 
-            // طرح موقع النافذة الفعلي على الشاشة يضمن تطابق المؤشر مع نقطة اللمس بدقة 0 بكسل
             getLocationOnScreen(winLoc)
             val drawX = screenX - winLoc[0]
             val drawY = screenY - winLoc[1]
@@ -301,12 +295,7 @@ object VyronCursorOverlay {
             val radius = dp(10.5f) * dotScale
 
             if (rippleAlpha > 0) {
-                ripplePaint.color = Color.argb(
-                    rippleAlpha,
-                    Color.red(accent),
-                    Color.green(accent),
-                    Color.blue(accent)
-                )
+                ripplePaint.color = Color.argb(rippleAlpha, Color.red(accent), Color.green(accent), Color.blue(accent))
                 canvas.drawCircle(drawX, drawY, rippleRadius, ripplePaint)
             }
 

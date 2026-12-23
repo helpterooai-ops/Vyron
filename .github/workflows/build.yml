@@ -19,6 +19,14 @@ jobs:
           channel: 'stable'
           cache: true
       - run: flutter pub get
+      - name: Download On-Device ONNX Models (openWakeWord + Silero VAD)
+        run: |
+          mkdir -p android/app/src/main/assets/models
+          curl -fSL -o android/app/src/main/assets/models/melspectrogram.onnx https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/melspectrogram.onnx
+          curl -fSL -o android/app/src/main/assets/models/embedding_model.onnx https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/embedding_model.onnx
+          curl -fSL -o android/app/src/main/assets/models/wakeword.onnx https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/hey_jarvis_v0.1.onnx
+          curl -fSL -o android/app/src/main/assets/models/silero_vad.onnx https://raw.githubusercontent.com/snakers4/silero-vad/master/src/silero_vad/data/silero_vad.onnx
+
       - run: flutter build apk --release --android-skip-build-dependency-validation
       - uses: actions/upload-artifact@v4
         with:

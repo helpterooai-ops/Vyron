@@ -15,36 +15,92 @@ class SettingsTab extends ConsumerStatefulWidget {
 }
 
 class _SettingsTabState extends ConsumerState<SettingsTab> {
-  final _apiKeyController = TextEditingController();
-  bool _obscureKey = true;
-  bool _testing = false;
-  bool _keyLoaded = false;
-  String? _statusMessage;
-  bool? _statusSuccess;
+  final _geminiKeyCtrl = TextEditingController();
+  final _groundingUrlCtrl = TextEditingController();
+  final _groundingKeyCtrl = TextEditingController();
+  final _groundingModelCtrl = TextEditingController();
+  final _sttUrlCtrl = TextEditingController();
+  final _sttKeyCtrl = TextEditingController();
+  final _sttModelCtrl = TextEditingController();
+
+  bool _obscureGemini = true;
+  bool _obscureGrounding = true;
+  bool _testingGemini = false;
+  bool _testingGrounding = false;
+  bool _fieldsLoaded = false;
+
+  String? _geminiStatusMsg;
+  bool? _geminiStatusOk;
+  String? _groundingStatusMsg;
+  bool? _groundingStatusOk;
 
   @override
   void dispose() {
-    _apiKeyController.dispose();
+    _geminiKeyCtrl.dispose();
+    _groundingUrlCtrl.dispose();
+    _groundingKeyCtrl.dispose();
+    _groundingModelCtrl.dispose();
+    _sttUrlCtrl.dispose();
+    _sttKeyCtrl.dispose();
+    _sttModelCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _saveAndTestKey() async {
+  void _syncControllersOnce(VyronConfigState config) {
+    if (_fieldsLoaded) return;
+    if (config.geminiApiKey.isNotEmpty || config.groundingBaseUrl.isNotEmpty) {
+      _geminiKeyCtrl.text = config.geminiApiKey;
+      _groundingUrlCtrl.text = config.groundingBaseUrl;
+      _groundingKeyCtrl.text = config.groundingApiKey;
+      _groundingModelCtrl.text = config.groundingModel;
+      _sttUrlCtrl.text = config.sttBaseUrl;
+      _sttKeyCtrl.text = config.sttApiKey;
+      _sttModelCtrl.text = config.sttModel;
+      _fieldsLoaded = true;
+    }
+  }
+
+  Future<void> _saveAndTestGemini() async {
     FocusScope.of(context).unfocus();
     setState(() {
-      _testing = true;
-      _statusMessage = null;
-      _statusSuccess = null;
+      _testingGemini = true;
+      _geminiStatusMsg = null;
+      _geminiStatusOk = null;
     });
 
-    final result = await ref
+    final res = await ref
         .read(vyronConfigProvider.notifier)
-        .saveAndTestApiKey(_apiKeyController.text);
+        .saveAndTestApiKey(_geminiKeyCtrl.text);
 
     if (!mounted) return;
     setState(() {
-      _testing = false;
-      _statusSuccess = result.ok;
-      _statusMessage = result.message;
+      _testingGemini = false;
+      _geminiStatusOk = res.ok;
+      _geminiStatusMsg = res.message;
+    });
+  }
+
+  Future<void> _saveAndTestGrounding() async {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _testingGrounding = true;
+      _groundingStatusMsg = null;
+      _groundingStatusOk = null;
+    });
+
+    final res = await ref
+        .read(vyronConfigProvider.notifier)
+        .saveAndTestGrounding(
+          baseUrl: _groundingUrlCtrl.text,
+          apiKey: _groundingKeyCtrl.text,
+          model: _groundingModelCtrl.text,
+        );
+
+    if (!mounted) return;
+    setState(() {
+      _testingGrounding = false;
+      _groundingStatusOk = res.ok;
+      _groundingStatusMsg = res.message;
     });
   }
 
@@ -53,13 +109,9 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
     final p = VyronPalette.of(context);
     final mode = ref.watch(themeModeProvider);
     final config = ref.watch(vyronConfigProvider);
+    _syncControllersOnce(config);
 
-    if (!_keyLoaded && config.geminiApiKey.isNotEmpty) {
-      _apiKeyController.text = config.geminiApiKey;
-      _keyLoaded = true;
-    }
-
-    final statusBadgeText = config.apiVerified
+    final geminiBadge = config.apiVerified
         ? 'متصل'
         : config.hasApiKey
             ? 'غير مُختبَر'
@@ -76,7 +128,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
         ),
         const SizedBox(height: 6),
         Text(
-          'إدارة مفتاح الذكاء الهجين وتخصيص أسلوب التحكم والاستماع.',
+          'تهيئة محرك الرؤية المرن (الوضع الموحّد أو الثنائي) وخط الاستماع المحلي.',
           style: Theme.of(context)
               .textTheme
               .bodySmall
@@ -85,7 +137,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
 
         const SizedBox(height: 20),
 
-        // 1) بطاقة ربط الذكاء الهجين واختبار المفتاح
+        // 1) بطاقة مفتاح Gemini الرئيسي (للتخطيط والتحقق والوضع الموحّد)
         VyronGlass(
           radius: 30,
           blur: 28,
@@ -104,15 +156,11 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
                         elevated: false,
                         tintColor: p.accent,
                         padding: const EdgeInsets.all(9),
-                        child: VyronIcon(
-                          VyronIcons.key,
-                          size: 18,
-                          color: p.accent,
-                        ),
+                        child: VyronIcon(VyronIcons.key, size: 18, color: p.accent),
                       ),
                       const SizedBox(width: 10),
                       Text(
-                        'مفتاح الذكاء الهجين',
+                        'مفتاح Gemini الرئيسي',
                         style: Theme.of(context)
                             .textTheme
                             .titleSmall
@@ -125,15 +173,11 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
                     blur: 12,
                     elevated: false,
                     tintColor: config.apiVerified ? p.accent : null,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 11,
-                      vertical: 5,
-                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
                     child: Text(
-                      statusBadgeText,
+                      geminiBadge,
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color:
-                                config.apiVerified ? p.accent : p.textMuted,
+                            color: config.apiVerified ? p.accent : p.textMuted,
                             fontWeight: FontWeight.w800,
                           ),
                     ),
@@ -142,49 +186,27 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
               ),
               const SizedBox(height: 10),
               Text(
-                'يدعم مفاتيح Google الجديدة والقديمة مع اختيار تلقائي صامت لأقل النماذج استهلاكاً.',
+                'يُستخدم للتخطيط والتحقق (Reflector) وتشغيل الوضع الموحّد مع Mobile Computer Use.',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: p.textSecondary,
                       height: 1.5,
                     ),
               ),
               const SizedBox(height: 14),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-                decoration: BoxDecoration(
-                  color: p.isDark
-                      ? Colors.white.withAlpha(14)
-                      : Colors.white.withAlpha(165),
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: p.borderHighlight, width: 1),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _apiKeyController,
-                        obscureText: _obscureKey,
-                        textDirection: TextDirection.ltr,
-                        style: Theme.of(context).textTheme.bodySmall,
-                        decoration: InputDecoration(
-                          hintText: 'ألصق مفتاح API هنا...',
-                          hintStyle: TextStyle(color: p.textMuted),
-                          border: InputBorder.none,
-                        ),
-                      ),
+              _InputBox(
+                controller: _geminiKeyCtrl,
+                hint: 'ألصق مفتاح Google AI Studio هنا...',
+                obscure: _obscureGemini,
+                trailing: GestureDetector(
+                  onTap: () => setState(() => _obscureGemini = !_obscureGemini),
+                  child: Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: VyronIcon(
+                      VyronIcons.eye,
+                      size: 18,
+                      color: _obscureGemini ? p.textMuted : p.accent,
                     ),
-                    GestureDetector(
-                      onTap: () => setState(() => _obscureKey = !_obscureKey),
-                      child: Padding(
-                        padding: const EdgeInsets.all(8),
-                        child: VyronIcon(
-                          VyronIcons.eye,
-                          size: 18,
-                          color: _obscureKey ? p.textMuted : p.accent,
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ),
               const SizedBox(height: 12),
@@ -192,36 +214,16 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
                 width: double.infinity,
                 primary: true,
                 padding: const EdgeInsets.symmetric(vertical: 13),
-                onTap: _testing ? null : _saveAndTestKey,
+                onTap: _testingGemini ? null : _saveAndTestGemini,
                 child: Text(
-                  _testing
-                      ? 'جاري فحص الاتصال...'
-                      : 'حفظ واختبار الاتصال',
+                  _testingGemini ? 'جاري فحص الاتصال...' : 'حفظ واختبار الاتصال',
                 ),
               ),
-              if (_statusMessage != null) ...[
+              if (_geminiStatusMsg != null) ...[
                 const SizedBox(height: 12),
-                VyronGlass(
-                  radius: 18,
-                  blur: 14,
-                  elevated: false,
-                  tintColor: _statusSuccess == true
-                      ? p.accent
-                      : const Color(0xFFDC2626),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 10,
-                  ),
-                  child: Text(
-                    _statusMessage!,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: _statusSuccess == true
-                              ? p.accent
-                              : const Color(0xFFDC2626),
-                          fontWeight: FontWeight.w700,
-                          height: 1.45,
-                        ),
-                  ),
+                _StatusBanner(
+                  message: _geminiStatusMsg!,
+                  ok: _geminiStatusOk == true,
                 ),
               ],
               const SizedBox(height: 16),
@@ -251,12 +253,8 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
                     ],
                   ),
                   VyronGlassButton(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 8,
-                    ),
-                    onTap: () =>
-                        ref.read(vyronConfigProvider.notifier).resetTokens(),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    onTap: () => ref.read(vyronConfigProvider.notifier).resetTokens(),
                     child: const Text('تصفير', style: TextStyle(fontSize: 12)),
                   ),
                 ],
@@ -267,7 +265,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
 
         const SizedBox(height: 16),
 
-        // 2) بطاقة تخصيص الذكاء الهجين وسرعة الأداء
+        // 2) بطاقة اختيار بنية المزوّد (الوضع الموحد vs الوضع الثنائي)
         VyronGlass(
           radius: 30,
           blur: 26,
@@ -276,47 +274,100 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'تخصيص الأداء',
+                'بنية محرك الرؤية والتوطين',
                 style: Theme.of(context).textTheme.titleSmall?.copyWith(
                       fontWeight: FontWeight.w800,
                     ),
               ),
-              const SizedBox(height: 14),
-              Text(
-                'وضع المحرك',
-                style: Theme.of(context)
-                    .textTheme
-                    .labelMedium
-                    ?.copyWith(color: p.textSecondary),
-              ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               Row(
                 children: [
                   _ChoiceChip(
-                    label: 'هجين ذكي',
-                    selected: config.aiMode == 'hybrid',
+                    label: 'موحّد (Gemini)',
+                    selected: config.providerMode == 'unified',
                     onTap: () => ref
                         .read(vyronConfigProvider.notifier)
-                        .setAiMode('hybrid'),
+                        .setProviderMode('unified'),
                   ),
                   const SizedBox(width: 8),
                   _ChoiceChip(
-                    label: 'ذكاء كامل',
-                    selected: config.aiMode == 'ai_only',
+                    label: 'ثنائي (Dual-Model)',
+                    selected: config.providerMode == 'dual',
                     onTap: () => ref
                         .read(vyronConfigProvider.notifier)
-                        .setAiMode('ai_only'),
-                  ),
-                  const SizedBox(width: 8),
-                  _ChoiceChip(
-                    label: 'محلي فقط',
-                    selected: config.aiMode == 'local_only',
-                    onTap: () => ref
-                        .read(vyronConfigProvider.notifier)
-                        .setAiMode('local_only'),
+                        .setProviderMode('dual'),
                   ),
                 ],
               ),
+              const SizedBox(height: 10),
+              Text(
+                config.providerMode == 'unified'
+                    ? 'يطلب التخطيط والنقر في طلب واحد عبر Gemini 3.5+ Flash مع أداة Computer Use.'
+                    : 'يخطّط ويتحقق عبر Gemini Flash ويوكل دقة النقر البصري لنموذج متخصص (UI-TARS / AutoGLM / Qwen3-VL).',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: p.textSecondary,
+                      height: 1.5,
+                    ),
+              ),
+              if (config.providerMode == 'dual') ...[
+                const SizedBox(height: 14),
+                Divider(color: p.borderSubtle, height: 1),
+                const SizedBox(height: 14),
+                Text(
+                  'مزوّد التوطين البصري (OpenAI-Compatible)',
+                  style: Theme.of(context)
+                      .textTheme
+                      .labelMedium
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 8),
+                _InputBox(
+                  controller: _groundingUrlCtrl,
+                  hint: 'https://openrouter.ai/api/v1',
+                ),
+                const SizedBox(height: 8),
+                _InputBox(
+                  controller: _groundingModelCtrl,
+                  hint: 'bytedance/ui-tars-1.5-7b أو qwen/qwen3-vl',
+                ),
+                const SizedBox(height: 8),
+                _InputBox(
+                  controller: _groundingKeyCtrl,
+                  hint: 'مفتاح API لمزوّد التوطين...',
+                  obscure: _obscureGrounding,
+                  trailing: GestureDetector(
+                    onTap: () =>
+                        setState(() => _obscureGrounding = !_obscureGrounding),
+                    child: Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: VyronIcon(
+                        VyronIcons.eye,
+                        size: 18,
+                        color: _obscureGrounding ? p.textMuted : p.accent,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                VyronGlassButton(
+                  width: double.infinity,
+                  primary: true,
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  onTap: _testingGrounding ? null : _saveAndTestGrounding,
+                  child: Text(
+                    _testingGrounding
+                        ? 'جاري اختبار نموذج التوطين...'
+                        : 'حفظ واختبار نموذج التوطين',
+                  ),
+                ),
+                if (_groundingStatusMsg != null) ...[
+                  const SizedBox(height: 10),
+                  _StatusBanner(
+                    message: _groundingStatusMsg!,
+                    ok: _groundingStatusOk == true,
+                  ),
+                ],
+              ],
               const SizedBox(height: 16),
               Text(
                 'أقصى خطوات لكل مهمة',
@@ -328,7 +379,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
               const SizedBox(height: 8),
               Row(
                 children: [
-                  for (final steps in const [6, 10, 14, 18]) ...[
+                  for (final steps in const [8, 12, 16, 20]) ...[
                     _ChoiceChip(
                       label: '$steps خطوات',
                       selected: config.maxSteps == steps,
@@ -336,44 +387,8 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
                           .read(vyronConfigProvider.notifier)
                           .setMaxSteps(steps),
                     ),
-                    if (steps != 18) const SizedBox(width: 6),
+                    if (steps != 20) const SizedBox(width: 6),
                   ],
-                ],
-              ),
-              const SizedBox(height: 16),
-              Text(
-                'سرعة الكتابة البشرية',
-                style: Theme.of(context)
-                    .textTheme
-                    .labelMedium
-                    ?.copyWith(color: p.textSecondary),
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  _ChoiceChip(
-                    label: 'طبيعي',
-                    selected: config.typingSpeed == 'normal',
-                    onTap: () => ref
-                        .read(vyronConfigProvider.notifier)
-                        .setTypingSpeed('normal'),
-                  ),
-                  const SizedBox(width: 8),
-                  _ChoiceChip(
-                    label: 'سريع',
-                    selected: config.typingSpeed == 'fast',
-                    onTap: () => ref
-                        .read(vyronConfigProvider.notifier)
-                        .setTypingSpeed('fast'),
-                  ),
-                  const SizedBox(width: 8),
-                  _ChoiceChip(
-                    label: 'فائق',
-                    selected: config.typingSpeed == 'ultra',
-                    onTap: () => ref
-                        .read(vyronConfigProvider.notifier)
-                        .setTypingSpeed('ultra'),
-                  ),
                 ],
               ),
             ],
@@ -382,7 +397,90 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
 
         const SizedBox(height: 16),
 
-        // 3) إعدادات السلوك البشري وحماية الصوت والأمان
+        // 3) بطاقة محرك تحويل الصوت العربي (Native Audio / Whisper)
+        VyronGlass(
+          radius: 30,
+          blur: 26,
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'محرك تفريغ الصوت العربي (بعد Silero VAD)',
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  _ChoiceChip(
+                    label: 'Gemini Audio',
+                    selected: config.sttProvider == 'gemini_audio',
+                    onTap: () => ref
+                        .read(vyronConfigProvider.notifier)
+                        .saveSttConfig(
+                          provider: 'gemini_audio',
+                          baseUrl: _sttUrlCtrl.text,
+                          apiKey: _sttKeyCtrl.text,
+                          model: _sttModelCtrl.text,
+                        ),
+                  ),
+                  const SizedBox(width: 8),
+                  _ChoiceChip(
+                    label: 'Whisper v3 Turbo',
+                    selected: config.sttProvider == 'whisper_api',
+                    onTap: () => ref
+                        .read(vyronConfigProvider.notifier)
+                        .saveSttConfig(
+                          provider: 'whisper_api',
+                          baseUrl: _sttUrlCtrl.text,
+                          apiKey: _sttKeyCtrl.text,
+                          model: _sttModelCtrl.text,
+                        ),
+                  ),
+                ],
+              ),
+              if (config.sttProvider == 'whisper_api') ...[
+                const SizedBox(height: 12),
+                _InputBox(
+                  controller: _sttUrlCtrl,
+                  hint: 'https://api.groq.com/openai/v1/audio/transcriptions',
+                ),
+                const SizedBox(height: 8),
+                _InputBox(
+                  controller: _sttModelCtrl,
+                  hint: 'whisper-large-v3-turbo',
+                ),
+                const SizedBox(height: 8),
+                _InputBox(
+                  controller: _sttKeyCtrl,
+                  hint: 'مفتاح API لخدمة Whisper...',
+                  obscure: true,
+                ),
+                const SizedBox(height: 10),
+                VyronGlassButton(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(vertical: 11),
+                  onTap: () {
+                    FocusScope.of(context).unfocus();
+                    ref.read(vyronConfigProvider.notifier).saveSttConfig(
+                          provider: 'whisper_api',
+                          baseUrl: _sttUrlCtrl.text,
+                          apiKey: _sttKeyCtrl.text,
+                          model: _sttModelCtrl.text,
+                        );
+                  },
+                  child: const Text('حفظ إعدادات Whisper'),
+                ),
+              ],
+            ],
+          ),
+        ),
+
+        const SizedBox(height: 16),
+
+        // 4) إعدادات الاستماع المحلي وعزل الوسائط والأمان
         VyronGlass(
           radius: 30,
           blur: 26,
@@ -390,17 +488,25 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
           child: Column(
             children: [
               _SettingSwitchRow(
-                title: 'فتح التطبيقات بالبحث البشري',
-                subtitle: 'الخروج والبحث عن التطبيق في القائمة والضغط عليه بالمؤشر',
-                value: config.humanAppLaunch,
+                title: 'كلمة النداء المحلية (0 توكن أثناء الخمول)',
+                subtitle: 'كشف محلي عبر openWakeWord قبل فتح Silero VAD وتركيز الصوت',
+                value: config.wakeWordEnabled,
                 onChanged: (v) => ref
                     .read(vyronConfigProvider.notifier)
-                    .setHumanAppLaunch(v),
+                    .setWakeWordEnabled(v),
               ),
               Divider(color: p.borderSubtle, height: 1),
               _SettingSwitchRow(
-                title: 'حماية صوت الوسائط',
-                subtitle: 'تجاهل صوت تيك توك ويوتيوب ما لم تبدأ الأمر بكلمة «ڤايرون»',
+                title: 'الاستماع المستمر بدون لمس',
+                subtitle: 'مراقبة صوتية محلية مستمرة عبر AudioRecord وRing Buffer',
+                value: config.autoListen,
+                onChanged: (v) =>
+                    ref.read(vyronConfigProvider.notifier).setAutoListen(v),
+              ),
+              Divider(color: p.borderSubtle, height: 1),
+              _SettingSwitchRow(
+                title: 'عزل صوت الوسائط بـ AudioFocus',
+                subtitle: 'إيقاف/خفض صوت تيك توك ويوتيوب لحظياً عند سماع كلمة النداء فقط',
                 value: config.mediaProtection,
                 onChanged: (v) => ref
                     .read(vyronConfigProvider.notifier)
@@ -408,16 +514,8 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
               ),
               Divider(color: p.borderSubtle, height: 1),
               _SettingSwitchRow(
-                title: 'الاستماع التلقائي المستمر',
-                subtitle: 'استقبال أوامرك مباشرة بدون لمس نقطة التحكم',
-                value: config.autoListen,
-                onChanged: (v) =>
-                    ref.read(vyronConfigProvider.notifier).setAutoListen(v),
-              ),
-              Divider(color: p.borderSubtle, height: 1),
-              _SettingSwitchRow(
                 title: 'درع الأمان التفاعلي',
-                subtitle: 'طلب تأكيد قبل الإرسال أو الحذف أو الاتصال',
+                subtitle: 'إيقاف مؤقت وطلب تأكيد قبل الإرسال أو الحذف أو الدفع أو الاتصال',
                 value: config.riskGate,
                 onChanged: (v) =>
                     ref.read(vyronConfigProvider.notifier).setRiskGate(v),
@@ -425,7 +523,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
               Divider(color: p.borderSubtle, height: 1),
               _SettingSwitchRow(
                 title: 'الرد الصوتي المختصر',
-                subtitle: 'إعلامك بالخطوات بكلمتين فقط أثناء التنفيذ',
+                subtitle: 'تأكيد صوتي موجز عند اكتمال المهمة أو طلب التدخل',
                 value: config.whisperMode,
                 onChanged: (v) =>
                     ref.read(vyronConfigProvider.notifier).setWhisperMode(v),
@@ -462,6 +560,81 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
           child: const Text('فحص الصلاحيات'),
         ),
       ],
+    );
+  }
+}
+
+class _InputBox extends StatelessWidget {
+  final TextEditingController controller;
+  final String hint;
+  final bool obscure;
+  final Widget? trailing;
+
+  const _InputBox({
+    required this.controller,
+    required this.hint,
+    this.obscure = false,
+    this.trailing,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = VyronPalette.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+      decoration: BoxDecoration(
+        color: p.isDark
+            ? Colors.white.withAlpha(14)
+            : Colors.white.withAlpha(165),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: p.borderHighlight, width: 1),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: controller,
+              obscureText: obscure,
+              textDirection: TextDirection.ltr,
+              style: Theme.of(context).textTheme.bodySmall,
+              decoration: InputDecoration(
+                hintText: hint,
+                hintStyle: TextStyle(color: p.textMuted),
+                border: InputBorder.none,
+              ),
+            ),
+          ),
+          if (trailing != null) trailing!,
+        ],
+      ),
+    );
+  }
+}
+
+class _StatusBanner extends StatelessWidget {
+  final String message;
+  final bool ok;
+
+  const _StatusBanner({required this.message, required this.ok});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = VyronPalette.of(context);
+    final color = ok ? p.accent : const Color(0xFFDC2626);
+    return VyronGlass(
+      radius: 18,
+      blur: 14,
+      elevated: false,
+      tintColor: color,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: Text(
+        message,
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: color,
+              fontWeight: FontWeight.w700,
+              height: 1.45,
+            ),
+      ),
     );
   }
 }

@@ -1,8 +1,9 @@
-package com.vyron.vyron
+package com.vyron.vyron.bridge
 
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import com.vyron.vyron.agent.ProviderConfig
 import io.flutter.plugin.common.EventChannel
 import org.json.JSONArray
 
@@ -12,7 +13,7 @@ data class VyronRoutine(
 )
 
 object VyronEventBus {
-    private const val PREFS_NAME = "vyron_native_config"
+    private const val PREFS_NAME = "vyron_native_config_v6"
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
@@ -27,20 +28,41 @@ object VyronEventBus {
     @Volatile
     var pendingSensitiveTarget: String? = null
 
+    // إعدادات المزوّد المرن (الوضع الموحد والوضع الثنائي)
     @Volatile
     var geminiApiKey: String = ""
 
     @Volatile
-    var aiMode: String = "hybrid"
+    var providerMode: String = "unified" // "unified" | "dual"
 
     @Volatile
-    var maxSteps: Int = 10
+    var groundingBaseUrl: String = "https://openrouter.ai/api/v1"
 
     @Volatile
-    var typingSpeed: String = "fast"
+    var groundingApiKey: String = ""
 
     @Volatile
-    var humanAppLaunch: Boolean = true
+    var groundingModel: String = "bytedance/ui-tars-1.5-7b"
+
+    // إعدادات الصوت والاستماع المحلي
+    @Volatile
+    var wakeWordEnabled: Boolean = true
+
+    @Volatile
+    var sttProvider: String = "gemini_audio" // "gemini_audio" | "whisper_api"
+
+    @Volatile
+    var sttBaseUrl: String = "https://api.groq.com/openai/v1/audio/transcriptions"
+
+    @Volatile
+    var sttApiKey: String = ""
+
+    @Volatile
+    var sttModel: String = "whisper-large-v3-turbo"
+
+    // إعدادات السلوك والأمان
+    @Volatile
+    var maxSteps: Int = 12
 
     @Volatile
     var mediaProtection: Boolean = true
@@ -57,8 +79,9 @@ object VyronEventBus {
     @Volatile
     var routines: List<VyronRoutine> = emptyList()
 
+    // الإحصائيات
     @Volatile
-    var activeModel: String = "gemini-2.5-flash"
+    var activeModel: String = "gemini-3.5-flash"
 
     @Volatile
     var totalTokens: Int = 0
@@ -81,18 +104,41 @@ object VyronEventBus {
         }
     }
 
+    fun toProviderConfig(): ProviderConfig = ProviderConfig(
+        geminiApiKey = geminiApiKey.trim(),
+        providerMode = providerMode,
+        groundingBaseUrl = groundingBaseUrl.trim(),
+        groundingApiKey = groundingApiKey.trim(),
+        groundingModel = groundingModel.trim(),
+        maxSteps = maxSteps,
+        riskGateEnabled = riskGateEnabled,
+        whisperModeEnabled = whisperModeEnabled
+    )
+
     fun loadPersisted(context: Context) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         geminiApiKey = prefs.getString("apiKey", "") ?: ""
-        aiMode = prefs.getString("aiMode", "hybrid") ?: "hybrid"
-        maxSteps = prefs.getInt("maxSteps", 10)
-        typingSpeed = prefs.getString("typingSpeed", "fast") ?: "fast"
-        humanAppLaunch = prefs.getBoolean("humanAppLaunch", true)
+        providerMode = prefs.getString("providerMode", "unified") ?: "unified"
+        groundingBaseUrl = prefs.getString("groundingBaseUrl", "https://openrouter.ai/api/v1")
+            ?: "https://openrouter.ai/api/v1"
+        groundingApiKey = prefs.getString("groundingApiKey", "") ?: ""
+        groundingModel = prefs.getString("groundingModel", "bytedance/ui-tars-1.5-7b")
+            ?: "bytedance/ui-tars-1.5-7b"
+
+        wakeWordEnabled = prefs.getBoolean("wakeWordEnabled", true)
+        sttProvider = prefs.getString("sttProvider", "gemini_audio") ?: "gemini_audio"
+        sttBaseUrl = prefs.getString("sttBaseUrl", "https://api.groq.com/openai/v1/audio/transcriptions")
+            ?: "https://api.groq.com/openai/v1/audio/transcriptions"
+        sttApiKey = prefs.getString("sttApiKey", "") ?: ""
+        sttModel = prefs.getString("sttModel", "whisper-large-v3-turbo") ?: "whisper-large-v3-turbo"
+
+        maxSteps = prefs.getInt("maxSteps", 12)
         mediaProtection = prefs.getBoolean("mediaProtection", true)
         riskGateEnabled = prefs.getBoolean("riskGate", true)
         whisperModeEnabled = prefs.getBoolean("whisperMode", true)
         autoListenEnabled = prefs.getBoolean("autoListen", true)
-        activeModel = prefs.getString("activeModel", "gemini-2.5-flash") ?: "gemini-2.5-flash"
+
+        activeModel = prefs.getString("activeModel", "gemini-3.5-flash") ?: "gemini-3.5-flash"
         totalTokens = prefs.getInt("totalTokens", 0)
         totalCalls = prefs.getInt("totalCalls", 0)
         routines = parseRoutines(prefs.getString("routinesJson", "[]") ?: "[]")
@@ -107,21 +153,45 @@ object VyronEventBus {
             geminiApiKey = it
             editor.putString("apiKey", it)
         }
-        (args["aiMode"] as? String)?.let {
-            aiMode = it
-            editor.putString("aiMode", it)
+        (args["providerMode"] as? String)?.trim()?.let {
+            providerMode = if (it == "dual") "dual" else "unified"
+            editor.putString("providerMode", providerMode)
+        }
+        (args["groundingBaseUrl"] as? String)?.trim()?.let {
+            groundingBaseUrl = it
+            editor.putString("groundingBaseUrl", it)
+        }
+        (args["groundingApiKey"] as? String)?.trim()?.let {
+            groundingApiKey = it
+            editor.putString("groundingApiKey", it)
+        }
+        (args["groundingModel"] as? String)?.trim()?.let {
+            groundingModel = it
+            editor.putString("groundingModel", it)
+        }
+        (args["wakeWordEnabled"] as? Boolean)?.let {
+            wakeWordEnabled = it
+            editor.putBoolean("wakeWordEnabled", it)
+        }
+        (args["sttProvider"] as? String)?.trim()?.let {
+            sttProvider = it
+            editor.putString("sttProvider", it)
+        }
+        (args["sttBaseUrl"] as? String)?.trim()?.let {
+            sttBaseUrl = it
+            editor.putString("sttBaseUrl", it)
+        }
+        (args["sttApiKey"] as? String)?.trim()?.let {
+            sttApiKey = it
+            editor.putString("sttApiKey", it)
+        }
+        (args["sttModel"] as? String)?.trim()?.let {
+            sttModel = it
+            editor.putString("sttModel", it)
         }
         (args["maxSteps"] as? Number)?.toInt()?.let {
-            maxSteps = it.coerceIn(4, 20)
+            maxSteps = it.coerceIn(4, 24)
             editor.putInt("maxSteps", maxSteps)
-        }
-        (args["typingSpeed"] as? String)?.let {
-            typingSpeed = it
-            editor.putString("typingSpeed", it)
-        }
-        (args["humanAppLaunch"] as? Boolean)?.let {
-            humanAppLaunch = it
-            editor.putBoolean("humanAppLaunch", it)
         }
         (args["mediaProtection"] as? Boolean)?.let {
             mediaProtection = it

@@ -24,13 +24,15 @@
         </intent>
     </queries>
 
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <application
         android:label="ڤايرون"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
 
         <activity
-            android:name=".MainActivity"
+            android:name=".bridge.MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
             android:taskAffinity=""
@@ -48,7 +50,7 @@
         </activity>
 
         <service
-            android:name=".VyronAccessibilityService"
+            android:name=".accessibility.VyronAccessibilityService"
             android:exported="true"
             android:label="ڤايرون - التحكم الصوتي"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
@@ -61,9 +63,9 @@
         </service>
 
         <service
-            android:name=".VyronOverlayService"
+            android:name=".bridge.VyronOverlayService"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="microphone|specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Floating voice control overlay for Vyron agent" />

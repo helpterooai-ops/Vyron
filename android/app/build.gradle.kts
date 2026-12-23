@@ -43,3 +43,11 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+}
+
+dependencies {
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.19.2")
+}
